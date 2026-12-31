@@ -1,0 +1,11 @@
+[
+  {"id":"flint","name":"Flint","variant":"INT4","engine":"rec","path":"Flint/data/rec/models","size":"21 GiB","detail":"Selective prefill · 262K context","port":11500,"api":"flint","pi":true},
+  {"id":"inkling","name":"Inkling 2 Mini","variant":"26B A5B · NVFP4","engine":"Ollama","path":"Inkling/data/models","size":"19 GiB","detail":"Bundled Ollama · 32K context","port":11501,"api":"inkling-2-mini:26b-a5b-nvfp4","pi":true},
+  {"id":"qwen4","name":"Qwen4","variant":"35B A3B · UD-Q4_K_XL","engine":"llama.cpp","path":"Qwen/models","size":"35 GiB","detail":"Metal · Lazy loading · 32K context","port":9931,"api":"qwen4-35b-a3b"},
+  {"id":"muse","name":"Muse Glimmer 1.5","variant":"30B · 4-bit","engine":"MLX VLM","path":"MLX/lmstudio-community/Muse-Glimmer-1.5-30B-MLX-4bit","helper":"MLX/meta-models/Muse-Glimmer-1.5-30B-assistant","size":"21 GiB","detail":"Includes the DFlash assistant"},
+  {"id":"gemma","name":"Gemma 4 IT","variant":"31B · 6-bit","engine":"MLX LM","path":"MLX/lmstudio-community/gemma-4-31B-it-MLX-6bit","size":"24 GiB","detail":"Google · Instruction tuned"},
+  {"id":"qwen6","name":"Qwen3.8","variant":"27B · 6-bit","engine":"MLX LM","path":"MLX/lmstudio-community/Qwen3.8-27B-MLX-6bit","size":"21 GiB","detail":"Qwen · 6-bit weights"},
+  {"id":"qwen8","name":"Qwen3.8","variant":"27B · 8-bit","engine":"MLX LM","path":"MLX/lmstudio-community/Qwen3.8-27B-MLX-8bit","size":"28 GiB","detail":"Qwen · 8-bit weights"},
+  {"id":"bonsai","name":"Bonsai","variant":"27B · 1-bit","engine":"MLX LM","path":"MLX/prism-ml/Bonsai-27B-mlx-1bit","size":"4.8 GiB","detail":"Prism · Binary weights"},
+  {"id":"ternary","name":"Ternary Bonsai","variant":"27B · 2-bit","engine":"MLX LM","path":"MLX/prism-ml/Ternary-Bonsai-27B-mlx-2bit","size":"7.9 GiB","detail":"Prism · Ternary weights"}
+]

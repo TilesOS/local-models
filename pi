@@ -1,0 +1,27 @@
+#!/bin/bash
+# Invoked by Terminal in the selected project. The app owns the model server.
+set -eu
+agents="$HOME/Documents/Agents"
+export PATH="$HOME/.local/share/fnm/node-versions/v24.18.0/installation/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+case "$1" in
+    flint)
+        shift
+        export FLINT_RUNTIME="${FLINT_RUNTIME:-prefill}"
+        rec="$agents/Flint/rec"
+        if [ -n "${LOCAL_REC_VERSION:-}" ]; then
+            rec="$agents/Local Models/versions/rec/$LOCAL_REC_VERSION/rec"
+            export XDG_DATA_HOME="$agents/Flint/data"
+        fi
+        "$rec" status >/dev/null || { echo 'Load Flint in Local Models first.'; exit 1; }
+        exec "$rec" launch pi -- --offline "$@"
+        ;;
+    inkling)
+        shift
+        export PI_CODING_AGENT_DIR="$agents/Inkling/data/pi"
+        export OLLAMA_HOST=127.0.0.1:11501
+        /usr/bin/curl --noproxy '*' -fsS --max-time 3 "http://$OLLAMA_HOST/api/version" >/dev/null || { echo 'Load Inkling in Local Models first.'; exit 1; }
+        exec node "$agents/Inkling/runtime/pi/node_modules/@mariozechner/pi-coding-agent/dist/cli.js" \
+           --offline --provider inkling --model inkling-2-mini:26b-a5b-nvfp4 "$@"
+        ;;
+    *) exit 2 ;;
+esac
