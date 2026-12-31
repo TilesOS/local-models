@@ -304,7 +304,7 @@ struct AddModel: View {
     var body: some View {
         VStack(alignment:.leading,spacing:16) {
             VStack(alignment:.leading,spacing:5) {
-                Text("Add a model").font(.title2.weight(.semibold))
+                Text("Add from this Mac").font(.title2.weight(.semibold))
                 Text("Choose an MLX model folder or a GGUF file you’ve already downloaded. It stays where it is.")
                     .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }

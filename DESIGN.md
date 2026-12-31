@@ -4,14 +4,15 @@ A quiet chat window in the manner of the ChatGPT and Claude desktop apps. The co
 
 ## Layout
 
-- Sidebar: search, New chat, chats grouped by date, then Add a model and Runtimes at the foot.
+- Sidebar: search, New chat, chats grouped by date, then downloads, Discover models and Runtimes at the foot.
+- Discover: a page in place of the chat, in the same 740 point column. One row per model with one version and one button. Other versions stay behind the arrow.
 - Toolbar: model name on the left. Memory in use, Load or Unload and the ••• menu on the right.
 - Thread: one column, at most 740 points wide. Questions sit in a neutral bubble on the right. Replies are plain text without a bubble or avatar.
 - Message box: rounded field with Think, settings, context use and Send. It is centred under the greeting in a new chat and at the foot of the window otherwise.
 
 ## Colour
 
-Defined once, as light and dark pairs, in `Ink` in `Markdown.swift`. Pine green is the only accent. It marks Send, Stop, Think when on, links and the model in memory. Orange is for failures. Everything else is a neutral.
+Defined once, as light and dark pairs, in `Ink` in `Markdown.swift`. Pine green is the only accent. It marks Send, Stop, Think when on, links, the model in memory and a model that runs well. Orange is for failures and a tight fit. Everything else is a neutral.
 
 ## Type
 

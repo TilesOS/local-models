@@ -6,6 +6,20 @@ The move to `~/Documents/Agents/MLX` preserved all 87 files and 115,082,753,672 
 
 The original Flint, Inkling and Qwen directories remain in place. Both old apps and `~/.lmstudio/extensions/backends` were moved to Trash. Existing conversations and Bionic projects remained in their original locations.
 
+## Version 2.1, 30 December 2026
+
+Discover and downloads, checked with the app’s own code in a separate copy with its own data.
+
+- Live search returned in about half a second, with lmstudio-community first. Each of the three publishers’ models was grouped, rated and given a suggestion.
+- SmolLM3 3B 4-bit (1.7 GB, MLX) was paused at 424 MB, resumed in a new process, matched its hashes, joined the list without leaving the open model, and answered 13 to 7 + 6.
+- Bonsai 1.7B Q1_0 (GGUF) waited behind another download, went ahead when that one was paused, and answered through llama.cpp.
+- Download speed was about 22 MB/s, the same as `curl` for the same file.
+- `checks/test_downloads.sh`: dropped connections, pausing, a server that can’t resume, redirects, damaged files, account-only and missing models, models that run code, queueing, restarting and cancelling.
+- `checks/test_core.sh`: grouping, labels, fit, suggestions, helper files, unsafe paths and links.
+- Pictures drawn by the app: browse, search, versions, no results, too large, downloads, light and dark, the smallest window.
+
+Not checked: clicking through the finished page on screen, because the Mac was locked (the page was seen on screen once before that), running out of disk space, sleep during a download, a download over 2 GB, and VoiceOver.
+
 ## Version 2.0, 30 December 2026
 
 Checked from the source folder and in Local Models Dev, the separate test copy.

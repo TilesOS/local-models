@@ -11,7 +11,7 @@ struct Sidebar: View {
             c.title.localizedCaseInsensitiveContains(search) || c.turns.contains { $0.content.localizedCaseInsensitiveContains(search) }
         }
     }
-    private var selection: Binding<UUID?> { Binding(get:{ lib.current },set:{ if let id = $0 { lib.open(id) } }) }
+    private var selection: Binding<UUID?> { Binding(get:{ lib.discovering ? nil : lib.current },set:{ if let id = $0 { lib.open(id) } }) }
 
     var body: some View {
         List(selection:selection) {
@@ -35,9 +35,10 @@ struct Sidebar: View {
         }
         .safeAreaInset(edge:.bottom,spacing:0) {
             VStack(spacing:0) {
+                DownloadList(lib:lib,downloads:lib.downloads)
                 Divider()
                 VStack(spacing:0) {
-                    SidebarButton(title:"Add a model",symbol:"plus.circle") { lib.sheet = .add }
+                    SidebarButton(title:"Discover models",symbol:"square.and.arrow.down",shortcut:"⇧⌘D",selected:lib.discovering) { lib.discovering = true }
                     SidebarButton(title:"Runtimes",symbol:"shippingbox") { lib.sheet = .runtimes }
                 }.padding(.horizontal,10).padding(.vertical,8)
             }
@@ -84,6 +85,7 @@ struct ChatAlerts: ViewModifier {
 private struct SidebarButton: View {
     let title, symbol: String
     var shortcut: String? = nil
+    var selected = false
     let action: () -> Void
     @Stored private var over = false
     var body: some View {
@@ -95,8 +97,8 @@ private struct SidebarButton: View {
                 if let shortcut, over { Text(shortcut).font(.system(size:11)).foregroundStyle(.secondary) }
             }
             .padding(.horizontal,8).frame(height:30).contentShape(Rectangle())
-            .background(Color.primary.opacity(over ? 0.07 : 0),in:RoundedRectangle(cornerRadius:7))
-        }.buttonStyle(.plain).onHover { over = $0 }
+            .background(Color.primary.opacity(selected ? 0.1 : over ? 0.07 : 0),in:RoundedRectangle(cornerRadius:7))
+        }.buttonStyle(.plain).onHover { over = $0 }.accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -142,7 +144,7 @@ private struct ModelList: View {
                 Text(lib.current == nil ? "The model loads when you send." : "Choosing another model starts a new chat.")
                     .font(.system(size:11.5)).foregroundStyle(.secondary)
                 Spacer()
-                Button("Add a model…") { lib.picking = false; lib.sheet = .add }.buttonStyle(QuietButton())
+                Button("Discover models…") { lib.picking = false; lib.discovering = true }.buttonStyle(QuietButton())
             }.padding(.leading,16).padding(.trailing,8).padding(.vertical,7)
         }.frame(width:390)
     }

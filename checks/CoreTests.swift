@@ -78,6 +78,46 @@ import Foundation
         let ms = Date().timeIntervalSince(start)*1000
         print("     parsed \(long.count) characters in \(Int(ms)) ms")
         expect(ms < 400,true,"long replies parse quickly")
+        // Hugging Face
+        expect(["Qwen3.8-27B-MLX-6bit","Qwen3.8-27B-GGUF","Ternary-Bonsai-27B-mlx-2bit","gemma-4-31B-it-MLX-6bit"].map(Quant.base),
+               ["Qwen3.8-27B","Qwen3.8-27B","Ternary-Bonsai-27B","gemma-4-31B-it"],"one model from several repositories")
+        expect(["Qwen3.8-27B-UD-Q4_K_XL","Bonsai-PTQ1_0","gpt-oss-20b-MXFP4","Qwen3-8B"].map { Quant.label($0) ?? "none" },
+               ["UD-Q4_K_XL","PTQ1_0","MXFP4","none"],"quantization labels")
+        expect(["Qwen3.8-27B-UD-Q4_K_XL","x-BF16","m-1bit","nvfp4-x-NVFP4"].map { Quant.bits($0) ?? 0 },[4,16,1,4],"bits")
+        expect(["gemma-4-31B-it","gpt-oss-20b","granite-4.2-8b"].map(Quant.title),["Gemma 4 31B IT","gpt-oss 20B","Granite 4.2 8B"],"titles")
+        expect(["a/b.gguf","../b","/b","a/../b","a//b",".git/x",""].map(Hub.safe),[true,false,false,false,false,false,false],"unsafe paths")
+        expect(Hub.terms(" https://huggingface.co/unsloth/Qwen3-GGUF?x=1 ").author ?? "","unsloth","pasted address, publisher")
+        expect(Hub.terms("https://huggingface.co/unsloth/Qwen3-GGUF?x=1").text,"Qwen3-GGUF","pasted address, model")
+        expect(Hub.terms("qwen 27b").text,"qwen 27b","plain words")
+        func repo(_ id: String,_ extra: [String:Any]) -> Repo {
+            Repo(["id":id,"sha":"abc","downloads":5,"gguf":["architecture":"llama","chat_template":"x"]].merging(extra) { $1 })!
+        }
+        let gib: Int64 = 1 << 30, mac = Machine(memory:48*gib,budget:37*gib)
+        func file(_ path: String,_ gibs: Double) -> HubFile { HubFile(path:path,size:Int64(gibs*Double(gib))) }
+        let big = repo("a/Qwen3.8-27B-GGUF",[:])
+        let offers = Version.gguf(big,[file("Qwen3.8-27B-Q4_K_M.gguf",15.4),file("Qwen3.8-27B-Q8_0.gguf",27),file("Qwen3.8-27B-BF16/x-BF16-00001-of-00002.gguf",46),
+                                     file("Qwen3.8-27B-BF16/x-BF16-00002-of-00002.gguf",4),file("MTP/mtp-Qwen3.8-27B-Q4_0.gguf",1.3),file("mmproj-BF16.gguf",0.9),
+                                     file("Qwen3.8-27B-Q5_1.gguf",1.8),file("Qwen3.8-27B-Q6_K-00001-of-00002.gguf",20),file("README.md",0)])
+        expect(offers.map(\.label),["Q4_K_M","Q8_0","BF16"],"helpers, tiny files and missing parts are left out")
+        expect(offers.last?.files.count ?? 0,2,"split files are one version")
+        expect(offers.map { mac.fit($0.size) },[Fit.well,.well,.large],"fit")
+        expect(Version.suggested(offers,Support(),mac)?.label ?? "none","Q4_K_M","suggests a comfortable size")
+        expect(Version.suggested(offers,Support(),Machine(memory:16*gib,budget:11*gib))?.label ?? "none","none","nothing fits a small Mac")
+        expect(Version.suggested(offers,Support(llama:["other"]),mac) == nil,true,"unsupported models are never suggested")
+        let native = Version.gguf(repo("p/Bonsai-8B-gguf",[:]),[file("Bonsai-8B-F16.gguf",15),file("Bonsai-8B-Q2_0.gguf",2),file("Bonsai-8B-PQ2_0.gguf",1.9)])
+        expect(Version.suggested(native,Support(formats:["q2"]),mac)?.label ?? "none","Q2_0","readable low-bit version over full precision")
+        let mlx = repo("a/Qwen3.8-27B-MLX-4bit",["gguf":NSNull(),"tags":["mlx"],"config":["model_type":"qwen3_5","chat_template_jinja":"x"],"safetensors":["totalFileSize":15*gib]])
+        let joined = Listing.group([big,mlx,repo("a/Qwen3.8-27B-DFlash-GGUF",[:]),repo("a/pic-GGUF",["pipeline_tag":"text-to-image"])])
+        expect(joined.map(\.title),["Qwen3.8 27B"],"formats join, helpers and image models are hidden")
+        expect(Version.suggested(joined[0].ready + offers,Support(),mac)?.engine == .mlx,true,"MLX first at the same quality")
+        expect(repo("a/b",["gated":"manual"]).gated,true,"gated")
+        expect(repo("a/b",["gated":false]).gated,false,"not gated")
+        expect(Repo(["id":"a/../b"]) == nil,true,"odd ids are refused")
+        var gguf = Data("GGUF".utf8) + Data([3,0,0,0]) + Data(count:16)
+        func put(_ s: String) { gguf += withUnsafeBytes(of:UInt64(s.utf8.count).littleEndian) { Data($0) } + Data(s.utf8) }
+        put("general.version"); gguf += Data([4,0,0,0,9,0,0,0]); put("general.architecture"); gguf += Data([8,0,0,0]); put("qwen35")
+        expect(Hub.architecture(gguf) ?? "none","qwen35","architecture from the file itself")
+        expect((0..<gguf.count).allSatisfy { Hub.architecture(gguf.prefix($0)) == nil },true,"cut-off headers are refused")
         print(failures == 0 ? "All passed" : "\(failures) failed")
         exit(failures == 0 ? 0 : 1)
     }

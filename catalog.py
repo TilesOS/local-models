@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import pkgutil
 import re
 import struct
 import sys
@@ -204,10 +205,40 @@ def scan():
     return found
 
 
+def support():
+    """Model types the original runtimes can open. An empty list means it couldn't tell."""
+    mlx = set()
+    for package in ("mlx_lm", "mlx_vlm"):
+        try:
+            found = importlib.util.find_spec(package + ".models")
+            names = {m.name for m in pkgutil.iter_modules(found.submodule_search_locations)}
+            remap = getattr(importlib.import_module(package + ".utils"), "MODEL_REMAPPING", {})
+        except (ImportError, AttributeError):
+            continue
+        mlx |= names | {ours for ours, theirs in remap.items() if theirs in names}
+    llama, formats = set(), set()
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import manage
+    try:
+        # llama.cpp keeps its architecture names together, between these two.
+        folder = ROOT / "Qwen/runtime" / ("llama-" + manage.BASE["llama"])
+        data = (folder / "libllama.dylib").read_bytes()
+        block = re.search(rb"\0clip\0(.{100,20000}?)\0\(unknown\)\0", data, re.S)
+        if block:
+            llama = {n.decode() for n in block[1].split(b"\0") if re.fullmatch(rb"[a-z0-9][a-z0-9_.-]{1,40}", n)}
+        names = re.findall(rb"\0(p?[it]?q\d)_[0-9A-Za-z_]+(?=\0)", (folder / "libggml-base.dylib").read_bytes())
+        formats = {n.decode().lower() for n in names}
+    except OSError:
+        pass
+    return {"mlx": sorted(mlx), "llama": sorted(llama), "formats": sorted(formats)}
+
+
 if __name__ == "__main__":
     try:
         if sys.argv[1] == "scan":
             print(json.dumps({"models": scan()}))
+        elif sys.argv[1] == "support":
+            print(json.dumps(support()))
         else:
             print(json.dumps({"models": [inspect(sys.argv[2])]}))
     except Exception as error:

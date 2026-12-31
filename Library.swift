@@ -70,7 +70,11 @@ final class Library: ObservableObject {
     @Published var renaming: Chat?
     @Published var deleting: Chat?
     var openChat: Chat? { chats.first { $0.id == current } }
+    /// Shows Discover in place of the chat.
+    @Published var discovering = false
     let reply = Reply()
+    let downloads = Downloads()
+    let discovery = Discovery()
     let files: ChatFiles
 
     enum Sheet: String, Identifiable { case settings, runtimes, add; var id: String { rawValue } }
@@ -103,6 +107,7 @@ final class Library: ObservableObject {
             chats = history
             if skipped > 0 { issue = "Couldn’t open \(skipped) saved \(skipped == 1 ? "chat" : "chats"). The files are unchanged." }
         } catch { issue = "Can’t open the chat folder. \(error.localizedDescription)" }
+        downloads.finished = { [weak self] place in await self?.receive(place) ?? .failure(HubError("The app is closing.")) }
     }
 
     func named(_ id: String) -> Model { models.first { $0.id == id } ?? .missing(id) }
@@ -117,15 +122,18 @@ final class Library: ObservableObject {
         options = Options.read(next)
         issue = nil
         focus += 1
+        discovering = false
         if next.installed { UserDefaults.standard.set(next.id,forKey:"lastModel") }
     }
     func open(_ id: UUID) {
+        discovering = false
         guard id != current, let chat = chats.first(where:{ $0.id == id }) else { return }
         show(id,named(chat.model))
     }
     func newChat() { show(nil,model.installed ? model : models.first ?? model) }
     /// A chat keeps its model, so picking another one starts a new chat. Text you were typing comes along.
     func choose(_ item: Model) {
+        discovering = false
         guard item.id != model.id else { focus += 1; return }
         let text = draft
         if current != nil { draft = "" }
@@ -312,13 +320,34 @@ final class Library: ObservableObject {
     func needsReload(_ values: Options) -> Bool { loaded?.id == model.id && loadedKey != values.loadKey(model.family) }
     func setThinking(_ on: Bool) { options.thinking = on; options.write(for:model) }
 
-    func add(_ entry: [String:Any]) {
+    /// The model on the list that this Hugging Face version would give you.
+    func owned(_ version: Version) -> Model? {
+        if version.engine == .mlx { return models.first { $0.family == .mlx && $0.path.hasSuffix("MLX/" + version.repo.id) } }
+        guard let file = version.files.first else { return nil }
+        let place = Locations.models.appendingPathComponent("GGUF").appendingPathComponent(version.repo.id).appendingPathComponent(file.path)
+        return models.first { $0.path == place.path } ?? models.first { item in
+            item.family == .llama && item.added != true && Disk.size(item.folder.appendingPathComponent(file.path)) == file.size
+        }
+    }
+    /// Checks a finished download and puts it on the list, without leaving the chat on screen.
+    private func receive(_ place: URL) async -> Result<String,HubError> {
+        let data: Data? = await withCheckedContinuation { done in runHelper("catalog.py",["inspect",place.path]) { data,_ in done.resume(returning:data) } }
+        let answer = data.flatMap { (try? JSONSerialization.jsonObject(with:$0)) as? [String:Any] }
+        guard let entry = (answer?["models"] as? [[String:Any]])?.first, let id = entry["id"] as? String else {
+            let reason = answer?["error"] as? String ?? "The model checker didn’t start."
+            return .failure(HubError("Downloaded, but it can’t be used. \(reason) The files are in \(place.deletingLastPathComponent().path)."))
+        }
+        add(entry,choosing:false)
+        return models.contains { $0.id == id } ? .success(id) : .failure(HubError("Downloaded, but it couldn’t be added to the model list."))
+    }
+
+    func add(_ entry: [String:Any],choosing: Bool = true) {
         guard let id = entry["id"] as? String else { return }
         var entries = Catalog.readAdded()
         entries.removeAll { $0["id"] as? String == id }
         entries.append(entry)
         saveList(entries)
-        if let item = models.first(where:{ $0.id == id }), model.id != id { choose(item) }
+        if choosing, let item = models.first(where:{ $0.id == id }), model.id != id { choose(item) }
     }
     func forget(_ item: Model) {
         guard item.added == true, loaded?.id != item.id else { return }

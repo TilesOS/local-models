@@ -18,6 +18,7 @@ This app runs one model at a time. It leaves a server you started elsewhere alon
 | --- | --- |
 | ⌘N | New chat |
 | ⇧⌘M | Choose a model |
+| ⇧⌘D | Discover models |
 | ⌘1 to ⌘9 | Pick one of the first nine models |
 | ⌘. or Esc | Stop the reply |
 | ⌘, | Model settings |
@@ -27,7 +28,17 @@ Rename a chat or move it to Trash from the File menu, the ••• menu or by r
 
 ## Adding models
 
-**Add a model** lists anything new in `~/Documents/Agents/MLX`, or lets you choose an MLX folder or a `.gguf` file anywhere on the Mac. The files stay where they are. MLX folders run in MLX LM or MLX VLM, GGUF files in the installed llama.cpp. The app refuses incomplete downloads, models that need to run their own code, draft helpers and models without a chat template.
+**Discover models** in the sidebar searches Hugging Face. It opens on lmstudio-community, then prism-ml and unsloth. Anyone else appears only when you search, after those three. You can also paste a model’s Hugging Face link.
+
+- **Fit** compares a version’s size, plus about 2 GB for the conversation, with this Mac’s memory. **Runs well** leaves room for other apps, **Tight** should load with other large apps closed, and **Too large** needs more than macOS lets a model use. It is an estimate, and models that read their weights lazily can use less.
+- **Suggested** is the best quality that leaves the Mac comfortable, with MLX first when two are equal. The arrow beside a model shows every version.
+- **Not supported yet** means the original runtimes on this Mac can’t open that kind of model.
+- **Downloads** show in the sidebar and run one at a time while you chat. Pause and resume at any point, also after quitting, when they come back paused. Every file is checked against Hugging Face’s hash before the model joins your list.
+- Models that ask you to accept terms open in your browser. The app does not sign in to Hugging Face.
+
+The app contacts Hugging Face only while you use Discover or have a download running. It sends your search words and the models you pick, never your chats. MLX models go in `~/Documents/Agents/MLX` and GGUF files in `~/Documents/Agents/GGUF`, in a folder for each publisher. Unfinished downloads wait in `~/Library/Application Support/Local Models/Downloads`.
+
+**Add from This Mac…** on the same page lists anything new in `~/Documents/Agents/MLX`, or lets you choose an MLX folder or a `.gguf` file anywhere. Those files stay where they are. MLX folders run in MLX LM or MLX VLM, GGUF files in the installed llama.cpp. The app refuses incomplete models, models that need to run their own code, draft helpers and models without a chat template.
 
 Added models are saved in `~/Library/Application Support/Local Models/models.json`. **Remove** takes one off the list and leaves its files and chats alone. The built-in entries are in `models.json` in the source folder.
 
@@ -63,7 +74,7 @@ The sliders button in the message box saves choices separately for each model. M
 - Conversations are ordinary local JSON files in `~/Library/Application Support/Local Models/Chats`, restricted to your user account. This is not an encrypted vault. Deleting a chat moves its file to Trash. The app stores model settings, including system instructions, in macOS preferences. The new library does not import old app conversations.
 - The source is in `~/Documents/Idea`. Run `./build.sh` in that folder to create a signed local build under `build`. It does not install the build. macOS may ask for Documents access again after rebuilding. The one-time migration has already run.
 - `./checks/dev.sh` builds and starts **Local Models Dev**, a separate copy with its own settings and chats, for trying changes safely.
-- `python3 checks/test_worker.py` and `./checks/test_core.sh` take a few seconds and load no model. With the app unloaded, `python3 checks/test_replies.py`, `python3 checks/test_models.py` and `python3 checks/test_stop.py` exercise the real models one at a time.
+- `python3 checks/test_worker.py`, `./checks/test_core.sh` and `./checks/test_downloads.sh` take a few seconds and load no model. With the app unloaded, `python3 checks/test_replies.py`, `python3 checks/test_models.py` and `python3 checks/test_stop.py` exercise the real models one at a time.
 
 ## Changing the code
 
@@ -72,6 +83,7 @@ The sliders button in the message box saves choices separately for each model. M
 | `App.swift`, `Sidebar.swift`, `Conversation.swift`, `Settings.swift` | The window, chat list and model picker, thread and message box, sheets |
 | `Markdown.swift` | Reply formatting and the colours |
 | `Library.swift`, `Models.swift`, `Worker.swift` | App state, saved data, the link to Python |
+| `Discover.swift`, `Hub.swift`, `Downloads.swift` | The Discover page, Hugging Face search and version picking, downloads |
 | `worker.py`, `catalog.py`, `manage.py` | Running a model, inspecting models, installing runtimes |
 
 Saved settings and chats are read field by field, so a new field needs a default and older files keep working. `LOADED` in `worker.py` lists the settings fixed at load. Keep it in step with `Options.loadKey` in `Models.swift`.

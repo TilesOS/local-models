@@ -9,6 +9,10 @@ enum Locations {
     static let support = FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
         .appendingPathComponent(Bundle.main.object(forInfoDictionaryKey:"LMSupport") as? String ?? "Local Models")
     static let added = support.appendingPathComponent("models.json")
+    /// Unfinished downloads wait here, away from the model folders.
+    static let downloads = support.appendingPathComponent("Downloads")
+    /// Finished ones move here. Test builds keep theirs with the rest of their data.
+    static let models = Bundle.main.object(forInfoDictionaryKey:"LMSupport") == nil ? agents : support
     static var environment: [String:String] {
         ["HOME":FileManager.default.homeDirectoryForCurrentUser.path,"USER":NSUserName(),"TMPDIR":NSTemporaryDirectory(),
          "PATH":"/usr/bin:/bin:/usr/sbin:/sbin","LOCAL_MODELS_SUPPORT":support.path]

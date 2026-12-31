@@ -7,7 +7,7 @@ struct ContentView: View {
         NavigationSplitView {
             Sidebar(lib:lib).navigationSplitViewColumnWidth(min:210,ideal:250,max:340)
         } detail: {
-            Conversation(lib:lib)
+            Group { if lib.discovering { Discover(lib:lib,page:lib.discovery) } else { Conversation(lib:lib) } }
                 .toolbar {
                     ToolbarItem(placement:.navigation) { ModelPicker(lib:lib) }
                     if #available(macOS 26,*) { ToolbarSpacer(.flexible) }
@@ -92,7 +92,8 @@ struct LocalModelsApp: App {
                 Button("Unload") { lib.unload() }.keyboardShortcut("u",modifiers:[.command,.shift]).disabled(lib.phase == .idle)
                 Button("Stop Reply") { lib.stop() }.keyboardShortcut(".").disabled(!lib.replying)
                 Divider()
-                Button("Add a Model…") { lib.sheet = .add }
+                Button("Discover Models") { lib.discovering = true }.keyboardShortcut("d",modifiers:[.command,.shift])
+                Button("Add from This Mac…") { lib.sheet = .add }
                 Button("Runtimes…") { lib.sheet = .runtimes }
             }
         }
