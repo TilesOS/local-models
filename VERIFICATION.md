@@ -6,6 +6,21 @@ The move to `~/Documents/Agents/MLX` preserved all 87 files and 115,082,753,672 
 
 The original Flint, Inkling and Qwen directories remain in place. Both old apps and `~/.lmstudio/extensions/backends` were moved to Trash. Existing conversations and Bionic projects remained in their original locations.
 
+## Version 2.3, 31 December 2026
+
+Muse in Pi 0.73.1, through its own address in the worker.
+
+- **Project test** (`checks/test_pi.py`): fix three bugs in a small cart without touching the tests, run them, add a JSON file, then explain in a follow-up. Right in all five tries, three at Low and two at High effort, in 31 to 62 s for the fix. One small task repeated is not a measure of coding skill.
+- **Chat memory**: each request read only what was new, 112 to 784 tokens, after a first 3,300.
+- **Full session**: 63,246 tokens took 142 s to read once and the next message 1.9 s, both answered right, peak 22.9 GiB.
+- **Memory**: the engine kept helper notes for the whole prompt, though these helpers see 2,048 tokens back. Keeping only that part cut a 13,333-token chat from 22.3 to 19.3 GiB with the same reply. A 32,899-token chat had reached 32.0 GiB. Qwen3.8 uses the same change.
+- **Speed**: a file-writing request ran at 37 to 38 tok/s with the helper and 17 without, with and without randomness.
+- **Address** (`checks/test_pi_server.py`, `checks/test_worker.py`): wrong key, web pages, other hosts, pictures and oversized requests are refused, hanging up stops the model, a message sent in the app meanwhile is refused, and the app’s chat works afterwards.
+- Muse sometimes writes `bash.exec` for `bash`, as in its own prompt’s examples. The address now accepts that.
+- The new-chat greeting changes with each new chat and stays while it is open. All eleven fit the smallest window.
+
+Not checked: the folder picker and Terminal window from the menu for Muse (the same code opens Flint and Inkling), Pi condensing a full session, other tools on this address, and long unattended work.
+
 ## Version 2.2, 31 December 2026
 
 Speed. Three messages about a 2,300-token document, replies without randomness, one model at a time (`checks/bench.py`).

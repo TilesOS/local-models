@@ -72,18 +72,20 @@ class Control:
         self.current = 0
         self.cancelled = -1
         self.sock = None
+        self.gone = None
 
     @property
     def stopped(self):
-        return self.cancelled >= self.current
+        return self.gone.is_set() if self.gone else self.cancelled >= self.current
 
     def check(self):
         if self.stopped:
             raise Cancelled()
 
-    def begin(self, number):
+    def begin(self, number, gone=None):
+        """`gone` is set when Pi hangs up. Such a reply isn't the app's to stop."""
         with self.lock:
-            self.current,self.sock = number,None
+            self.current,self.sock,self.gone = number,None,gone
 
     def attach(self, sock):
         with self.lock:
@@ -367,8 +369,8 @@ def held(buf, markers):
     return max((i for m in markers for i in range(1,len(m)) if buf.endswith(m[:i])),default=0)
 
 
-def muse_channels(pieces):
-    """Muse addresses each message. Those for the user are the answer, the rest is thinking."""
+def muse_channels(pieces, tools=False):
+    """Muse addresses each message. Those for the user are the answer, those to a tool are calls, the rest is thinking."""
     buf, kind, header = "", "thought", True
     markers = ("<|eom|>","<|eot|>","<|end_of_text|>","<|start|>")
     for piece in pieces:
@@ -380,6 +382,9 @@ def muse_channels(pieces):
                     break
                 recipient = re.search(r"\bto=([^\s<]+)",head)
                 kind = "delta" if not recipient or recipient[1] in ("user","commentary") else "thought"
+                if tools and recipient and recipient[1] not in ("user","commentary","self"):
+                    yield "call",recipient[1]
+                    kind = "arguments"
                 buf,header = rest,False
             else:
                 end = min((buf.find(s) for s in markers if s in buf),default=-1)
@@ -436,6 +441,21 @@ class MLX:
         self.recall = None
         self.marks = None
 
+    def shorten(self,draft):
+        """These helpers look back a fixed distance, but the engine saves five layers of notes on the whole prompt for
+        them. In a long chat that is several gigabytes. Keep only the part a helper can see."""
+        with contextlib.suppress(Exception):
+            window = draft.config.sliding_window
+            if not window or set(draft.config.layer_types)!={"sliding_attention"}:
+                return
+            from mlx_vlm.speculative.utils import SpeculativePrefill
+            whole = SpeculativePrefill.append
+            def append(prefill,output):
+                whole(prefill,output)
+                while sum(c[0].shape[1] for c in prefill.chunks[1:])>=window:
+                    prefill.chunks.pop(0)
+            SpeculativePrefill.append = append
+
     def quicken(self,draft):
         """Make a DFlash helper worth using on a Mac. The model still checks every word, so its answers don't suffer."""
         import mlx.core as mx
@@ -445,6 +465,7 @@ class MLX:
         mx.eval(draft.parameters())
         # Lets go of the full-size copy.
         mx.clear_cache()
+        self.shorten(draft)
         if self.cfg["version"]=="original":
             # By default Qwen guesses are checked one word at a time, to match plain replies to the last bit.
             # Checking them together takes a quarter of the time and rounds the way reading a prompt does.
@@ -561,7 +582,7 @@ class MLX:
             finally:
                 steps.close()
 
-    def generate(self,messages,cfg):
+    def generate(self,messages,cfg,tools=None):
         self.stats = {}
         limit = cfg["limit"]
         if cfg["seed"]>=0:
@@ -571,12 +592,20 @@ class MLX:
         options = {} if self.spec.get("thinking")=="none" else {"enable_thinking":cfg["thinking"]}
         if cfg["effort"] in self.spec.get("efforts",()):
             options["reasoning_effort"] = cfg["effort"]
+        if tools:
+            options["tools"] = tools
         def render(messages):
             return self.tokenizer.apply_chat_template(messages,tokenize=False,add_generation_prompt=True,**options)
         prompt = render(messages)
         tok = getattr(self.tokenizer,"tokenizer",self.tokenizer)
         ids = tok.encode(prompt,add_special_tokens=False)
         size = len(ids)
+        if cfg.get("fit"):
+            # Pi shortens the conversation itself when it sees this wording.
+            if size+1024>cfg["context"]:
+                raise ValueError(f"This request ({size} tokens) exceeds the context window of {cfg['context']} tokens.")
+            limit = min(limit,cfg["context"]-size)
+            cfg = dict(cfg,limit=limit)
         if size+limit>cfg["context"]:
             raise ValueError("This conversation is near the selected context limit. Start a new chat, or choose a longer context in the model’s settings.")
         # What a model gets with Customize sampling off. Muse decodes greedily.
@@ -627,7 +656,7 @@ class MLX:
                 import mlx.core as mx
                 mx.clear_cache()
         if self.spec.get("channels")=="muse":
-            yield from muse_channels(pieces())
+            yield from muse_channels(pieces(),bool(tools))
         else:
             marks = self.marks or self.tokenizer
             start = getattr(marks,"think_start",None) or "<think>"
@@ -675,12 +704,39 @@ def answer(engine, req):
     event("done",stats=stats)
 
 
+PI = {"context":65536,"limit":16384}
+PI_BUSY = threading.Event()
+
+
+def help_pi(engine, job):
+    """Answer one request from Pi. It goes back over Pi's own connection, not to the app."""
+    PI_BUSY.set()
+    try:
+        CONTROL.check()
+        cfg = dict(engine.cfg,fit=True,context=PI["context"],limit=max(1,min(PI["limit"],int(job.limit or PI["limit"]))),seed=-1)
+        if job.effort in engine.spec.get("efforts",()):
+            cfg["effort"] = job.effort
+        cfg.update({"custom":True,"temp":1.,"topP":.95,"topK":64,**job.sampling})
+        for piece in engine.generate(job.messages,cfg,job.tools):
+            CONTROL.check()
+            job.out.put(piece)
+        job.out.put(("done",engine.stats))
+    except Cancelled:
+        pass
+    except Exception as e:
+        job.out.put(("error",str(e)[:500]))
+    finally:
+        PI_BUSY.clear()
+
+
 def receive(inbox):
     for line in sys.stdin:
         with contextlib.suppress(ValueError):
             req = json.loads(line)
             if "cancel" in req:
                 CONTROL.cancel(int(req["cancel"]))
+            elif "messages" in req and PI_BUSY.is_set():
+                event("error","This model is working for Pi. Send again when it has finished.")
             else:
                 inbox.put(req)
     # Includes abnormal app exit. Interrupt even if the engine is mid-response.
@@ -717,7 +773,7 @@ def run(spec):
     # A helper only adds speed, so the model runs without one.
     if "helper" in spec and not (ROOT/spec["helper"]).exists():
         del spec["helper"]
-    engine = Server(spec) if "port" in spec else MLX(spec)
+    engine = MLX(spec) if spec["family"]=="mlx" else Server(spec)
     inbox = queue.Queue()
     def stop(*_):
         raise SystemExit(0)
@@ -725,6 +781,10 @@ def run(spec):
     try:
         threading.Thread(target=receive,args=(inbox,),daemon=True).start()
         engine.load()
+        if spec.get("pi") and "port" in spec and isinstance(engine,MLX):
+            import api
+            key = api.key_and_config(SUPPORT/"pi"/spec["id"],spec["api"],spec["name"],spec["port"],PI["context"],PI["limit"])
+            api.serve(spec["port"],spec["api"],key,inbox.put)
         event("ready")
         threading.Thread(target=watch_memory,daemon=True).start()
         number = 0
@@ -734,6 +794,10 @@ def run(spec):
             except queue.Empty:
                 if isinstance(engine,Server):
                     engine.check()
+                continue
+            if not isinstance(req,dict):
+                CONTROL.begin(number,req.gone)
+                help_pi(engine,req)
                 continue
             if req.get("stop"):
                 return

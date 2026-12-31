@@ -16,7 +16,7 @@ Defined once, as light and dark pairs, in `Ink` in `Markdown.swift`. Pine green 
 
 ## Type
 
-System font at 15 points for messages and 12 to 13 for details. The greeting is the only serif. Numbers that change use fixed-width digits.
+System font at 15 points for messages and 12 to 13 for details. The greeting is the only serif. It is one short line, picked at random for each new chat, and it stays put while that chat is empty. Numbers that change use fixed-width digits.
 
 ## Behaviour
 

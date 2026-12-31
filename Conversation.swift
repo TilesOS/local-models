@@ -12,7 +12,7 @@ struct Conversation: View {
                 }
             } else {
                 VStack(spacing:26) {
-                    Text("What’s on your mind?").font(.system(size:31,weight:.medium,design:.serif))
+                    Text(lib.greeting).font(.system(size:31,weight:.medium,design:.serif))
                     Composer(lib:lib)
                     Text(summary).font(.system(size:12)).foregroundStyle(.secondary)
                 }.padding(.bottom,60).frame(maxWidth:.infinity,maxHeight:.infinity)

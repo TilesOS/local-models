@@ -62,6 +62,8 @@ final class Library: ObservableObject {
     @Published private(set) var running: UUID?
     @Published private(set) var memory: Int64 = 0
     @Published private(set) var speeds: [String:Double]
+    /// Stays the same until another new chat starts.
+    @Published private(set) var greeting = Greeting.next()
     @Published var draft = ""
     @Published var issue: String?
     @Published var focus = 0
@@ -115,6 +117,7 @@ final class Library: ObservableObject {
     // MARK: Chats
 
     private func show(_ id: UUID?,_ next: Model) {
+        if id == nil && current != nil { greeting = Greeting.next(after:greeting) }
         drafts[current] = draft
         current = id
         draft = drafts[id] ?? ""

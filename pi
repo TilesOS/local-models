@@ -23,5 +23,13 @@ case "$1" in
         exec node "$agents/Inkling/runtime/pi/node_modules/@mariozechner/pi-coding-agent/dist/cli.js" \
            --offline --provider inkling --model inkling-2-mini:26b-a5b-nvfp4 "$@"
         ;;
+    muse)
+        shift
+        export PI_CODING_AGENT_DIR="$agents/Local Models/pi/muse"
+        pi="$agents/Inkling/runtime/pi/node_modules/@mariozechner/pi-coding-agent/dist/cli.js"
+        [ -f "$pi" ] || { echo 'Can’t find Pi in Agents/Inkling/runtime.'; exit 1; }
+        /usr/bin/nc -z -w 3 127.0.0.1 11502 2>/dev/null || { echo 'Load Muse in Local Models first.'; exit 1; }
+        exec node "$pi" --offline --provider local-models --model muse-glimmer-1.5 "$@"
+        ;;
     *) exit 2 ;;
 esac

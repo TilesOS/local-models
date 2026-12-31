@@ -47,6 +47,10 @@ import Foundation
         expect(sent([user("too long"),reply("","failed"),user("B"),reply("")]),["user: B"],"a failed request is left out")
         expect(Chat(model:"x",turns:[user("A"),reply("")]).messages(system:"S").first?["role"],"system","system instructions lead")
 
+        // Greeting
+        expect(Set(Greeting.all).count,Greeting.all.count,"greetings are all different")
+        expect((0..<500).contains { _ in let g = Greeting.next(); return Greeting.next(after:g) == g },false,"a greeting never repeats straight away")
+
         // Groups
         let now = Date(), day = 86400.0
         let chats = [0,1,3,20].map { Chat(model:"x",date:now.addingTimeInterval(-Double($0)*day)) }

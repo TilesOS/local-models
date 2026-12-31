@@ -247,6 +247,14 @@ struct ChatFiles {
     func trash(_ chat: Chat) throws { try FileManager.default.trashItem(at:file(chat.id),resultingItemURL:nil) }
 }
 
+/// The line above the message box in a new chat.
+enum Greeting {
+    static let all = ["What’s on your mind?","What are you working on?","Where should we start?","What can I help with?","What would you like to know?",
+                      "Ready when you are.","What’s next?","What are we making today?","Ask me anything.","Got a question?","Let’s figure it out."]
+    /// Any phrase but the last one.
+    static func next(after last: String = "") -> String { all.filter { $0 != last }.randomElement() ?? all[0] }
+}
+
 /// Sidebar groups, newest first.
 func grouped(_ chats: [Chat],now: Date = Date(),calendar: Calendar = .current) -> [(title:String,chats:[Chat])] {
     var groups: [(title:String,chats:[Chat])] = []

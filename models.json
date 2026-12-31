@@ -5,7 +5,7 @@
    "thinking":"toggle"},
   {"id":"qwen4","name":"Qwen4","variant":"35B A3B · UD-Q4_K_XL","engine":"llama.cpp","family":"llama","path":"Qwen/models","size":"35 GiB","detail":"Metal · Lazy loading","port":9931,"api":"qwen4-35b-a3b","launcher":"Qwen/qwen4","helper":"Qwen/models/MTP/mtp-Qwen4-35B-A3B-Q4_K.gguf","web":true,
    "thinking":"toggle","defaults":{"temp":1,"topK":20}},
-  {"id":"muse","name":"Muse Glimmer 1.5","variant":"30B · 4-bit","engine":"MLX VLM","family":"mlx","runner":"mlx_vlm","channels":"muse","path":"MLX/lmstudio-community/Muse-Glimmer-1.5-30B-MLX-4bit","helper":"MLX/meta-models/Muse-Glimmer-1.5-30B-assistant","size":"21 GiB","detail":"Includes the DFlash assistant",
+  {"id":"muse","name":"Muse Glimmer 1.5","variant":"30B · 4-bit","engine":"MLX VLM","family":"mlx","runner":"mlx_vlm","channels":"muse","api":"muse-glimmer-1.5","port":11502,"pi":true,"path":"MLX/lmstudio-community/Muse-Glimmer-1.5-30B-MLX-4bit","helper":"MLX/meta-models/Muse-Glimmer-1.5-30B-assistant","size":"21 GiB","detail":"Includes the DFlash assistant",
    "thinking":"always","efforts":["low","medium","high","xhigh"],"defaults":{"temp":0,"topK":64},"sampling":{"temp":0}},
   {"id":"gemma","name":"Gemma 4 IT","variant":"31B · 6-bit","engine":"MLX VLM","family":"mlx","path":"MLX/lmstudio-community/gemma-4-31B-it-MLX-6bit","runner":"mlx_vlm","helper":"MLX/google/gemma-4-31B-it-assistant","size":"24 GiB","detail":"Google · Instruction tuned",
    "thinking":"toggle"},

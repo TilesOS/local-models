@@ -15,7 +15,7 @@ if [ -n "${DEV:-}" ]; then
     plutil -replace CFBundleName -string "$name" "$app/Info.plist"
     plutil -insert LMSupport -string "$name" "$app/Info.plist"
 fi
-cp models.json pi worker.py recall.py manage.py catalog.py "$app/Resources/"
+cp models.json pi worker.py recall.py api.py manage.py catalog.py "$app/Resources/"
 swiftc -O -whole-module-optimization -target arm64-apple-macos15.0 -swift-version 5 -parse-as-library App.swift Models.swift Worker.swift Library.swift Markdown.swift Sidebar.swift Conversation.swift Settings.swift Hub.swift Downloads.swift Discover.swift -o "$app/MacOS/LocalModels"
 if [ ! -e "$app/Resources/AppIcon.icns" ] || [ Icon.swift -nt "$app/Resources/AppIcon.icns" ]; then
     mkdir -p build/AppIcon.iconset
