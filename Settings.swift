@@ -159,19 +159,24 @@ struct ModelSettings: View {
             Picker("Key and value cache",selection:$values.cache) {
                 Text("F16").tag("f16"); Text("Q8 · Flash attention on").tag("q8_0")
             }.onChange(of:values.cache) { _,v in if v == "q8_0" { values.flash = "on" } }
+            if values.version == "original" { draftHelper }
             Stepper(value:$values.threads,in:0...20) { LabeledContent("CPU threads",value:values.threads == 0 ? "Auto" : String(values.threads)) }
         case .ollama:
             Text("Ollama serves one model locally. Context length controls its memory allocation. Pi uses its own chat settings.").font(.callout).foregroundStyle(.secondary)
         case .mlx:
-            if model.helper != nil { Toggle("Use DFlash assistant (5.2 GiB on disk)",isOn:$values.helper) }
-            if model.engine == "MLX LM" {
-                Picker("Prefill batch size",selection:$values.batch) {
-                    ForEach([256,512,1024,2048,4096],id:\.self) { n in Text("\(n) tokens").tag(n) }
-                }
-                Picker("Quantize KV cache",selection:$values.kv) {
-                    Text("Off").tag(0); Text("8-bit").tag(8); Text("4-bit").tag(4)
-                }
+            draftHelper
+            Picker("Prefill batch size",selection:$values.batch) {
+                ForEach([256,512,1024,2048,4096],id:\.self) { n in Text("\(n) tokens").tag(n) }
             }
+            Picker("Quantize KV cache",selection:$values.kv) {
+                Text("Off").tag(0); Text("8-bit").tag(8); Text("4-bit").tag(4)
+            }
+        }
+    }
+    @ViewBuilder private var draftHelper: some View {
+        if model.helper != nil {
+            Toggle("Draft helper",isOn:$values.helper)
+            Text("A small model guesses ahead and this one checks each word. Replies are faster and use a little more memory.").font(.callout).foregroundStyle(.secondary)
         }
     }
 }

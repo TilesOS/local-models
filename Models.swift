@@ -86,7 +86,7 @@ struct Options: Codable, Equatable {
     var flash = "auto"
     var cache = "f16"
     var threads = 0
-    var batch = 2048
+    var batch = 512
     var kv = 0
     var helper = true
     var thinking = false
@@ -139,7 +139,7 @@ struct Options: Codable, Equatable {
         switch family {
         case .rec: return [version,"\(context)",profile]
         case .ollama: return [version,"\(context)"]
-        case .llama: return [version,"\(context)",flash,cache,"\(threads)"]
+        case .llama: return [version,"\(context)",flash,cache,"\(threads)","\(helper)"]
         case .mlx: return [version,"\(helper)"]
         }
     }

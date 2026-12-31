@@ -15,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 
 ROOT = Path.home() / "Documents/Agents"
 SUPPORT = ROOT / "Local Models"
@@ -30,14 +31,14 @@ import manage
 
 MODELS = catalog.models()
 # Fixed once a model is in memory. Everything else can change between replies.
-LOADED = {"rec":("context","profile"),"ollama":("context",),"llama":("context","flash","cache","threads"),"mlx":("helper",)}
+LOADED = {"rec":("context","profile"),"ollama":("context",),"llama":("context","flash","cache","threads","helper"),"mlx":("helper",)}
 
 
 def settings(spec, values):
     longest = spec.get("contextMax",32768)
     cfg = dict(context=min(32768,longest),limit=4096,profile="prefill",
                custom=False,temp=0.65,topP=0.95,topK=40,seed=-1,helper=True,effort="low",thinking=False,
-               batch=2048,kv=0,flash="auto",cache="f16",threads=0,version="original")
+               batch=512,kv=0,flash="auto",cache="f16",threads=0,version="original")
     cfg.update(spec.get("defaults",{}))
     cfg.update(values)
     for name,low,high in (("temp",0,2),("topP",0.01,1),("topK",1,200),("seed",-1,2**31-1),
@@ -112,16 +113,16 @@ class Usage(ctypes.Structure):
 def memory():
     """Bytes held by this worker and any server it started. Mapped weights count while resident."""
     lib = ctypes.CDLL("/usr/lib/libproc.dylib")
-    rows = subprocess.run(["/bin/ps","-A","-o","pid=,ppid="],capture_output=True,text=True,timeout=10).stdout.split()
-    parents = dict(zip(map(int,rows[::2]),map(int,rows[1::2])))
-    total = 0
-    for pid in parents:
-        up,depth = pid,0
-        while up not in (0,1,os.getpid()) and depth<12:
-            up,depth = parents.get(up,0),depth+1
-        info = Usage()
-        if up==os.getpid() and lib.proc_pid_rusage(pid,2,ctypes.byref(info))==0:
+    total,waiting,seen = 0,[os.getpid()],set()
+    while waiting:
+        pid = waiting.pop()
+        if pid in seen:
+            continue
+        seen.add(pid)
+        info,children = Usage(),(ctypes.c_int*256)()
+        if lib.proc_pid_rusage(pid,2,ctypes.byref(info))==0:
             total += max(info.resident,info.footprint)
+        waiting += children[:max(0,lib.proc_listchildpids(pid,children,ctypes.sizeof(children)))]
     return total
 
 
@@ -238,7 +239,14 @@ class Server:
             cmd = [binary or ROOT / "Inkling/runtime/Ollama.app/Contents/Resources/ollama","serve"]
         else:
             env["QWEN4_CONTEXT"]=str(cfg["context"])
-            cache=["--flash-attn",cfg["flash"],"--cache-type-k",cfg["cache"],"--cache-type-v",cfg["cache"]]
+            cache=["--flash-attn",cfg["flash"],"--cache-type-k",cfg["cache"],"--cache-type-v",cfg["cache"],"--ubatch-size","2048"]
+            if cfg["version"]=="original":
+                # Guesses the next words from repeats in the chat, and from the model's own helper when it has one.
+                guess="ngram-simple"
+                if "helper" in self.spec and cfg["helper"]:
+                    guess+=",draft-mtp"
+                    cache+=["--spec-draft-n-max","3","--model-draft",ROOT/self.spec["helper"]]
+                cache+=["--spec-type",guess]
             if "launcher" in self.spec:
                 launcher=ROOT/self.spec["launcher"]
                 if binary:
@@ -425,6 +433,23 @@ class MLX:
         self.cfg = spec["settings"]
         self.draft_args = {}
         self.stats = {}
+        self.recall = None
+        self.marks = None
+
+    def quicken(self,draft):
+        """Make a DFlash helper worth using on a Mac. The model still checks every word, so its answers don't suffer."""
+        import mlx.core as mx
+        import mlx.nn as nn
+        # At full size each guess costs more than the words it saves.
+        nn.quantize(draft,group_size=64,bits=4)
+        mx.eval(draft.parameters())
+        # Lets go of the full-size copy.
+        mx.clear_cache()
+        if self.cfg["version"]=="original":
+            # By default Qwen guesses are checked one word at a time, to match plain replies to the last bit.
+            # Checking them together takes a quarter of the time and rounds the way reading a prompt does.
+            from mlx_vlm.speculative import dflash
+            dflash._dflash_verify = lambda lm,words,cache,layers: dflash.verify_forward(lm,words,cache,capture_layer_ids=layers)
 
     def load(self):
         path = str(ROOT / self.spec["path"])
@@ -436,12 +461,105 @@ class MLX:
                 draft,kind = load_drafter(str(ROOT/self.spec["helper"]))
                 validate_drafter_compatibility(self.model,draft,kind)
                 self.draft_args = dict(draft_model=draft,draft_kind=kind)
+                if kind=="dflash":
+                    self.quicken(draft)
+            # Reads the thinking markers from the template, which mlx_vlm leaves out.
+            with contextlib.suppress(Exception):
+                from mlx_lm.tokenizer_utils import TokenizerWrapper
+                self.marks = TokenizerWrapper(getattr(self.tokenizer,"tokenizer",self.tokenizer))
         else:
             from mlx_lm import load
             self.model,self.tokenizer = load(path)
+        # An engine version that works differently still replies, it just reads every chat from the start.
+        with contextlib.suppress(Exception):
+            import recall
+            if self.vision:
+                import inspect
+                from mlx_vlm.generate import generate_step
+                from mlx_vlm.models.cache import make_prompt_cache
+                from mlx_vlm.tokenizer_utils import make_streaming_detokenizer
+                inspect.signature(generate_step).parameters["prompt_cache_checkpoint_lengths"]
+                self.recall = recall.Recall(lambda: make_prompt_cache(self.model.language_model))
+            else:
+                from mlx_lm.models.cache import make_prompt_cache
+                self.recall = recall.Recall(lambda: make_prompt_cache(self.model))
 
     def close(self):
         pass  # Exiting this worker releases all Metal allocations.
+
+    def resume(self,ids,messages,render,cfg):
+        """Find what the model already knows of this chat. Returns that length, and where the newest question ends."""
+        import recall
+        _,known = self.recall.start(ids,(cfg["kv"],))
+        # The next request repeats this one up to here, whatever the reply turns out to be.
+        after = render(messages+[{"role":"assistant","content":"x"},{"role":"user","content":"x"}])
+        tok = getattr(self.tokenizer,"tokenizer",self.tokenizer)
+        return known,min(recall.shared(ids,tok.encode(after,add_special_tokens=False)),len(ids)-1)
+
+    def text_stream(self,ids,known,end,cfg,sampler,progress):
+        import mlx.core as mx
+        from mlx_lm.generate import generate_step,generation_stream,stream_generate,wired_limit
+        cache = self.recall.cache
+        shared = dict(prompt_cache=cache,prefill_step_size=cfg["batch"],kv_bits=cfg["kv"] or None)
+        if end>known:
+            with wired_limit(self.model,[generation_stream]):
+                for _ in generate_step(mx.array(ids[known:end]),self.model,max_tokens=0,**shared,
+                                       prompt_progress_callback=lambda done,_: progress(known+done,len(ids))):
+                    pass
+            self.recall.save(ids[:end])
+            known = end
+        yield from stream_generate(self.model,self.tokenizer,ids[known:],max_tokens=cfg["limit"],sampler=sampler,**shared,
+                                   prompt_progress_callback=lambda done,_: progress(known+done,len(ids)))
+
+    def vision_stream(self,ids,known,end,cfg,choice,progress):
+        """What mlx_vlm's stream_generate does for text, plus a pause to save the chat. The draft helper needs the
+        whole question in the same call, so it can't be read ahead the way text_stream does."""
+        import mlx.core as mx
+        from mlx_vlm.generate import generate_step
+        from mlx_vlm.generate.common import generation_stream,wired_limit
+        from mlx_vlm.tokenizer_utils import make_streaming_detokenizer
+        extra = {}
+        if known:
+            # Without this Qwen numbers the new words from zero instead of carrying on.
+            from mlx_vlm.generate.dispatch import _prime_cached_prefix_rope_state as place
+            if not place(self.model,mx.array(ids)[None],None,extra):
+                self.recall.clear()
+                self.recall.start(ids,(cfg["kv"],))
+                known,extra = 0,{}
+        self.known = known
+        def reached(done,cache):
+            if known+done==end:
+                self.recall.save(ids[:end],whole=True)
+            progress(known+done,len(ids))
+        stops = {*range(cfg["batch"],len(ids)-known,cfg["batch"]),end-known}
+        steps = generate_step(mx.array(ids[known:])[None],self.model,None,None,max_tokens=cfg["limit"],prompt_cache=self.recall.cache,
+                              prefill_step_size=cfg["batch"],prompt_cache_checkpoint=reached,prompt_cache_checkpoint_lengths=sorted(stops),
+                              kv_bits=cfg["kv"] or None,**choice,**({} if cfg["kv"] else self.draft_args),**extra)
+        words = make_streaming_detokenizer(self.tokenizer)
+        tok = getattr(self.tokenizer,"tokenizer",self.tokenizer)
+        progress(known,len(ids))
+        count,begun = 0,None
+        with wired_limit(self.model,[generation_stream]):
+            try:
+                for token,odds in steps:
+                    begun = begun or time.perf_counter()
+                    count += 1
+                    if count%64==0:
+                        mx.clear_cache()  # Guessing leaves a lot of spare memory behind.
+                    ended = tok.stopping_criteria(token)
+                    if ended:
+                        words.finalize()
+                    else:
+                        words.add_token(token)
+                    yield SimpleNamespace(text=words.last_segment,token=token,logprobs=odds,generation_tokens=count,
+                                          generation_tps=count/max(time.perf_counter()-begun,1e-6))
+                    if ended:
+                        return
+                words.finalize()
+                yield SimpleNamespace(text=words.last_segment,token=token,logprobs=None,generation_tokens=count,
+                                      generation_tps=count/max(time.perf_counter()-begun,1e-6))
+            finally:
+                steps.close()
 
     def generate(self,messages,cfg):
         self.stats = {}
@@ -453,45 +571,67 @@ class MLX:
         options = {} if self.spec.get("thinking")=="none" else {"enable_thinking":cfg["thinking"]}
         if cfg["effort"] in self.spec.get("efforts",()):
             options["reasoning_effort"] = cfg["effort"]
-        prompt = self.tokenizer.apply_chat_template(messages,tokenize=False,add_generation_prompt=True,**options)
+        def render(messages):
+            return self.tokenizer.apply_chat_template(messages,tokenize=False,add_generation_prompt=True,**options)
+        prompt = render(messages)
         tok = getattr(self.tokenizer,"tokenizer",self.tokenizer)
-        size = len(tok.encode(prompt,add_special_tokens=False))
+        ids = tok.encode(prompt,add_special_tokens=False)
+        size = len(ids)
         if size+limit>cfg["context"]:
             raise ValueError("This conversation is near the selected context limit. Start a new chat, or choose a longer context in the model’s settings.")
         # What a model gets with Customize sampling off. Muse decodes greedily.
         sampling = cfg if cfg["custom"] else {"temp":.65,"topP":.95,"topK":40,**self.spec.get("sampling",{})}
+        def progress(done,total):
+            CONTROL.check()
+            if total>cfg["batch"] and done<total:
+                event("progress",prefill=done/total)
+        known,end = 0,0
+        if self.recall:
+            try:
+                known,end = self.resume(ids,messages,render,cfg)
+                self.known = known
+            except Exception as e:
+                known = 0
+                print("Reading the chat from the start:",repr(e),file=sys.stderr)
+                self.recall = None
         if self.vision:
             from mlx_vlm import stream_generate
             choice = dict(temperature=0.)
             if sampling["temp"]>0:
                 choice.update(temperature=sampling["temp"],top_p=sampling["topP"],top_k=int(sampling["topK"]))
-            stream = stream_generate(self.model,self.tokenizer,prompt,max_tokens=limit,
-                                     **choice,**self.draft_args,skip_special_tokens=False)
+            stream = self.vision_stream(ids,known,end,cfg,choice,progress) if self.recall else stream_generate(
+                self.model,self.tokenizer,prompt,max_tokens=limit,**choice,**self.draft_args,skip_special_tokens=False)
         else:
             from mlx_lm import stream_generate
             from mlx_lm.sample_utils import make_sampler
-            def progress(done,total):
-                CONTROL.check()
-                if total>cfg["batch"] and done<total:
-                    event("progress",prefill=done/total)
             sampler = make_sampler(temp=sampling["temp"],top_p=sampling["topP"],top_k=int(sampling["topK"]))
-            stream = stream_generate(self.model,self.tokenizer,prompt,max_tokens=limit,sampler=sampler,
-                                     prompt_progress_callback=progress,prefill_step_size=cfg["batch"],kv_bits=cfg["kv"] or None)
+            stream = self.text_stream(ids,known,end,cfg,sampler,progress) if self.recall else stream_generate(
+                self.model,self.tokenizer,prompt,max_tokens=limit,sampler=sampler,
+                prompt_progress_callback=progress,prefill_step_size=cfg["batch"],kv_bits=cfg["kv"] or None)
         def pieces():
+            written = []
             try:
                 for last in stream:
+                    written.append(last.token)
                     CONTROL.check()
-                    self.stats = dict(prompt=size,output=last.generation_tokens,tps=last.generation_tps,
+                    self.stats = dict(prompt=size,reused=self.known if self.recall else 0,output=last.generation_tokens,tps=last.generation_tps,
                                       reason="length" if last.generation_tokens>=limit else "stop")
                     if last.text:
                         yield last.text
             finally:
                 stream.close()
+                if self.recall and self.vision:
+                    self.recall.drop()
+                elif self.recall:
+                    self.recall.finish(ids+written)
+                import mlx.core as mx
+                mx.clear_cache()
         if self.spec.get("channels")=="muse":
             yield from muse_channels(pieces())
         else:
-            start = getattr(self.tokenizer,"think_start",None) or "<think>"
-            end = getattr(self.tokenizer,"think_end",None) or "</think>"
+            marks = self.marks or self.tokenizer
+            start = getattr(marks,"think_start",None) or "<think>"
+            end = getattr(marks,"think_end",None) or "</think>"
             yield from split_thinking(pieces(),start,end,prompt.rstrip().endswith(start))
 
 
@@ -572,11 +712,11 @@ def run(spec):
     for other in MODELS.values():
         if "port" in other and busy(other["port"]):
             raise RuntimeError(f"Port {other['port']} is in use. Stop the existing {other['name']} server before loading here.")
-    for item in ["path","helper"]:
-        if item=="helper" and not cfg["helper"]:
-            continue
-        if item in spec and not (ROOT/spec[item]).exists():
-            raise FileNotFoundError(f"Can’t find {ROOT/spec[item]}")
+    if not (ROOT/spec["path"]).exists():
+        raise FileNotFoundError(f"Can’t find {ROOT/spec['path']}")
+    # A helper only adds speed, so the model runs without one.
+    if "helper" in spec and not (ROOT/spec["helper"]).exists():
+        del spec["helper"]
     engine = Server(spec) if "port" in spec else MLX(spec)
     inbox = queue.Queue()
     def stop(*_):

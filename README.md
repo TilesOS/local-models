@@ -52,9 +52,18 @@ The built-in conversation view accepts text. When Qwen4 is ready, the ••• 
 | --- | --- | --- |
 | Flint INT4 | `Flint/rec`, original selective prefill profile | `127.0.0.1:11500/v1` with rec authentication |
 | Inkling 2 Mini 26B A5B NVFP4 | Bundled Ollama in `Inkling/runtime`, same model store and Pi provider | `127.0.0.1:11501/v1` |
-| Qwen4 35B A3B UD-Q4_K_XL | `Qwen/qwen4`, Metal, lazy embedding reads and BF16 projector | `127.0.0.1:9931/v1` |
-| Muse Glimmer 1.5 30B 4-bit | MLX VLM with the paired DFlash assistant, optional in settings | In process |
-| Gemma 4 31B IT 6-bit, Qwen3.8 27B 6-bit and 8-bit, Bonsai 27B 1-bit and Ternary Bonsai 27B 2-bit | MLX LM | In process |
+| Qwen4 35B A3B UD-Q4_K_XL | `Qwen/qwen4`, Metal, lazy embedding reads, BF16 projector and its MTP draft helper | `127.0.0.1:9931/v1` |
+| Muse Glimmer 1.5 30B 4-bit, Gemma 4 31B IT 6-bit, Qwen3.8 27B 6-bit and 8-bit | MLX VLM, each with its own draft helper | In process |
+| Bonsai 27B 1-bit and Ternary Bonsai 27B 2-bit | MLX LM | In process |
+
+## Speed
+
+- **Follow-ups start quickly.** The model keeps what it has read of the open chat, so a new message only has to read its own last reply and what you wrote. After a very long reply that still takes a few seconds. Switching chats, or loading a model again, reads the conversation from the start once.
+- **Draft helpers** are small models that guess a few words ahead. The main model checks each guess, so the answers stay its own. Muse, Gemma, Qwen3.8 and Qwen4 have one. Turn it off with **Draft helper** in the model’s settings. If a helper’s files are missing, the model runs without it. Compressing the conversation cache also switches it off on MLX models.
+- The helpers are `gemma-4-31B-it-assistant` in `MLX/google`, `Qwen3.8-27B-DFlash2` in `MLX/incoai`, `Muse-Glimmer-1.5-30B-assistant` in `MLX/meta-models` and `mtp-Qwen4-35B-A3B-Q4_K.gguf` in `Qwen/models/MTP`.
+- Inkling reasons a little even with Think off, where you can’t see it, and now and then spends the whole reply that way. Turn Think on to follow it.
+
+`VERIFICATION.md` has the measurements.
 
 ## Settings and updates
 
@@ -74,6 +83,7 @@ The sliders button in the message box saves choices separately for each model. M
 - Conversations are ordinary local JSON files in `~/Library/Application Support/Local Models/Chats`, restricted to your user account. This is not an encrypted vault. Deleting a chat moves its file to Trash. The app stores model settings, including system instructions, in macOS preferences. The new library does not import old app conversations.
 - The source is in `~/Documents/Idea`. Run `./build.sh` in that folder to create a signed local build under `build`. It does not install the build. macOS may ask for Documents access again after rebuilding. The one-time migration has already run.
 - `./checks/dev.sh` builds and starts **Local Models Dev**, a separate copy with its own settings and chats, for trying changes safely.
+- `python3 checks/bench.py results.jsonl` times a three-message chat on every model, and `./checks/bench_stream.sh` times the reply view. `checks/test_recall.py` and `checks/test_helper.py` check that the speed-ups leave the answers alone. Run those two with the runtime’s Python. Tests that load a model take the app’s lock, so only one runs at a time.
 - `python3 checks/test_worker.py`, `./checks/test_core.sh` and `./checks/test_downloads.sh` take a few seconds and load no model. With the app unloaded, `python3 checks/test_replies.py`, `python3 checks/test_models.py` and `python3 checks/test_stop.py` exercise the real models one at a time.
 
 ## Changing the code
@@ -84,6 +94,6 @@ The sliders button in the message box saves choices separately for each model. M
 | `Markdown.swift` | Reply formatting and the colours |
 | `Library.swift`, `Models.swift`, `Worker.swift` | App state, saved data, the link to Python |
 | `Discover.swift`, `Hub.swift`, `Downloads.swift` | The Discover page, Hugging Face search and version picking, downloads |
-| `worker.py`, `catalog.py`, `manage.py` | Running a model, inspecting models, installing runtimes |
+| `worker.py`, `recall.py`, `catalog.py`, `manage.py` | Running a model, keeping the open chat in memory, inspecting models, installing runtimes |
 
 Saved settings and chats are read field by field, so a new field needs a default and older files keep working. `LOADED` in `worker.py` lists the settings fixed at load. Keep it in step with `Options.loadKey` in `Models.swift`.

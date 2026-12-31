@@ -6,6 +6,40 @@ The move to `~/Documents/Agents/MLX` preserved all 87 files and 115,082,753,672 
 
 The original Flint, Inkling and Qwen directories remain in place. Both old apps and `~/.lmstudio/extensions/backends` were moved to Trash. Existing conversations and Bionic projects remained in their original locations.
 
+## Version 2.2, 31 December 2026
+
+Speed. Three messages about a 2,300-token document, replies without randomness, one model at a time (`checks/bench.py`).
+
+| Model | First word, message 2 | First word, message 3 | Writing speed, tok/s | Memory, GiB |
+| --- | --- | --- | --- | --- |
+| Flint | 0.4 → 0.4 s | 0.2 → 0.2 s | 139–148 → 141–152 | 23.0 → 23.0 |
+| Qwen4 | 0.2 → 0.2 s | 0.2 → 0.2 s | 53–56 → 69–94 | 26.0 → 27.6 |
+| Muse Glimmer | 5.4 → 0.7 s | 5.6 → 0.3 s | 11–17 → 26–34 | 29.3 → 20.5 |
+| Gemma 4 | 7.9 → 1.1 s | 7.3 → 0.6 s | 10–11 → 17–23 | 27.9 → 30.5 |
+| Qwen3.8 6-bit | 5.5 → 0.6 s | 5.4 → 0.2 s | 13–14 → 21–28 | 23.9 → 25.3 |
+| Qwen3.8 8-bit | 4.9 → 0.6 s | 5.2 → 0.3 s | 10–11 → 17–25 | 30.0 → 31.6 |
+| Bonsai | 4.9 → 0.6 s | 5.0 → 0.2 s | 48–52 → 48–52 | 7.1 → 6.0 |
+| Ternary Bonsai | 5.1 → 0.7 s | 5.2 → 0.2 s | 32–37 → 32–37 | 11.1 → 9.1 |
+
+The first message takes as long as before, 1.4 to 7.3 s here, because the document still has to be read once.
+
+- **Draft helpers** (`checks/test_helper.py`, code / maths / prose, tok/s): Gemma 10.7 / 10.7 / 10.7 → 26.4 / 26.5 / 17.7, Qwen3.8 6-bit 12.8 / 12.8 / 12.7 → 40.4 / 39.5 / 21.8, Qwen3.8 8-bit 10.0 / 9.8 / 9.8 → 38.3 / 33.2 / 17.2, Muse 17.4 / 17.3 / 17.3 → 35.9 / 33.4 / 25.7.
+- **Memory over a 1,400-token reply** peaks at 31.6 GiB for Qwen3.8 8-bit, 28.5 for Gemma and 21.5 for Muse. Without releasing spare memory along the way, Qwen3.8 8-bit reached 35.8 and Muse 32.9.
+- **After a long reply** the next message reads that reply once, 3.8 s for 1,388 tokens on Qwen3.8 6-bit in the app.
+- **Answers with a helper**: each model read its replies back. Of 3,120 words written with a helper, 3 were not its first choice, against 9 without one, all near ties. Some replies word things differently from before for the same reason. Qwen4’s one changed word was a 53 to 46% tie.
+- **Answers from a kept chat** (`checks/test_recall.py`): the same top word as a fresh read on all six MLX models, within the rounding of fresh reads. Whole replies and a Stop left no trace.
+- **DFlash helpers** are compressed to 4-bit when loaded and checked several words at a time. At full size, with the engine’s word-by-word check, they made Qwen3.8 slower.
+- **Qwen4**: reads 4,500 tokens at about 1,130 against 1,100 tok/s, and repeats text it has already seen at 200 against 58.
+- **Reply view** (`checks/bench_stream.sh`): at 24,000 characters an update takes 0.7 instead of 12.7 ms for prose, and 20 instead of 24 ms for text full of code and tables. Pictures of the finished replies match the old ones exactly.
+- The app now builds with compiler optimisation, saves a running reply in the background, and checks memory without starting `ps`.
+- `checks/test_replies.py` passed on all nine: Stop, the next message, thinking on and off, memory. `CUSTOM=1 checks/test_models.py` passed on Qwen4, Muse, Gemma, Qwen3.8 6-bit and Bonsai with a compressed cache. `checks/test_stop.py`, `checks/test_worker.py`, `checks/test_core.sh` and `checks/test_downloads.sh` passed.
+
+- In Local Models Dev: a formatted reply with code and a table at 36 tok/s with normal sampling, a follow-up, memory, Unload and the Draft helper switch.
+
+Tried and dropped: larger read sizes on MLX (no faster, 0.4 to 1.4 GiB more), pinning weights in memory, more CPU threads for Qwen4, laying out long replies in groups.
+
+Inkling has no before and after. It reasons unseen even with Think off, and spent the whole reply that way in 1 of 8 tries, as it did before this version. Not checked: long chats near the context limit, helpers with other runtime versions, and models added from Discover that run in MLX VLM.
+
 ## Version 2.1, 30 December 2026
 
 Discover and downloads, checked with the app’s own code in a separate copy with its own data.

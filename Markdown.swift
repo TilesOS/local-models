@@ -51,12 +51,31 @@ enum Markdown {
         return cells.map { $0.trimmingCharacters(in:.whitespaces) }
     }
 
+    /// Where parsing had got to at the start of a line. A growing reply carries on from here.
+    struct Place {
+        fileprivate var blocks: [Block] = [], prose: [Prose] = [], open = false, indents: [Int] = []
+        /// The text before this place, in UTF-8 bytes.
+        fileprivate(set) var length = 0
+    }
     static func parse(_ source: String) -> [Block] {
-        var blocks: [Block] = [], prose: [Prose] = [], open = false, indents: [Int] = []
+        var place = Place()
+        return parse(source,from:&place)
+    }
+    /// `place` must come from an earlier version of the same text that `source` begins with.
+    static func parse(_ source: String,from place: inout Place) -> [Block] {
+        var blocks = place.blocks, prose = place.prose, open = place.open, indents = place.indents
         func close() { if !prose.isEmpty { blocks.append(.prose(prose)); prose = [] }; open = false }
-        let lines = source.replacingOccurrences(of:"\r\n",with:"\n").components(separatedBy:"\n")
-        var i = 0
+        let rest = place.length == 0 ? source : String(decoding:source.utf8.dropFirst(place.length),as:UTF8.self)
+        // Splitting before tidying keeps the byte count true to the source.
+        let raw = rest.utf8.split(separator:10,omittingEmptySubsequences:false)
+        let lines = raw.map { String(decoding:$0.last == 13 ? $0.dropLast() : $0,as:UTF8.self) }
+        var i = 0, counted = 0, length = place.length
         while i < lines.count {
+            // A table needs the line after it, and the last line may still be growing.
+            if i+2 < lines.count {
+                while counted < i { length += raw[counted].count+1; counted += 1 }
+                place = Place(blocks:blocks,prose:prose,open:open,indents:indents,length:length)
+            }
             var line = lines[i].replacingOccurrences(of:"\t",with:"    ")
             i += 1
             if let fence = match(#"^( *)(`{3,}|~{3,})\s*([^`\s]*)[^`]*$"#,line) {
@@ -143,9 +162,10 @@ enum Markdown {
         return result
     }
 
-    static func attributed(_ items: [Prose],size: CGFloat,color: NSColor) -> NSAttributedString {
-        let result = NSMutableAttributedString()
-        for (i,item) in items.enumerated() {
+    /// One piece per item. A piece depends only on its item, whether it is first, and the item after it.
+    static func attributed(_ items: [Prose],from start: Int = 0,size: CGFloat,color: NSColor) -> [NSAttributedString] {
+        var result: [NSAttributedString] = []
+        for (i,item) in items.enumerated().dropFirst(start) {
             let style = NSMutableParagraphStyle()
             style.lineSpacing = size*0.28
             style.paragraphSpacing = size*0.7
@@ -251,16 +271,20 @@ private final class ReadingView: NSTextView {
             rulerLayout.addTextContainer(ruler)
         }
         if rulerText.length == 0, let text = textStorage { rulerText.setAttributedString(text) }
-        ruler.size = NSSize(width:width,height:.greatestFiniteMagnitude)
+        if ruler.size.width != width { ruler.size = NSSize(width:width,height:.greatestFiniteMagnitude) }
         rulerLayout.ensureLayout(for:ruler)
         let result = ceil(rulerLayout.usedRect(for:ruler).height)
         heights[width] = result
         return result
     }
-    func show(_ text: NSAttributedString) {
+    /// Swaps everything after `start` for new text, so what is already laid out stays as it is.
+    func show(_ text: NSAttributedString,from start: Int) {
         heights = [:]
-        rulerText.setAttributedString(NSAttributedString())
-        textStorage?.setAttributedString(text)
+        guard let storage = textStorage else { return }
+        storage.replaceCharacters(in:NSRange(location:start,length:storage.length-start),with:text)
+        if rulerText.length > 0, start <= rulerText.length {
+            rulerText.replaceCharacters(in:NSRange(location:start,length:rulerText.length-start),with:text)
+        }
     }
     private func fit() {
         guard wraps, bounds.width > 0, textContainer?.size.width != bounds.width else { return }
@@ -305,15 +329,24 @@ struct ProseText: NSViewRepresentable {
     let items: [Prose]
     var size: CGFloat = 15
     var color = NSColor.labelColor
-    final class Coordinator { var items: [Prose]? }
+    final class Coordinator { var items: [Prose] = [], lengths: [Int] = [] }
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeNSView(context: Context) -> NSTextView { readingView(wraps:true) }
     func updateNSView(_ text: NSTextView,context: Context) {
         guard let view = text as? ReadingView else { return }
-        guard context.coordinator.items != items else { return }
-        context.coordinator.items = items
+        let old = context.coordinator
+        guard old.items != items else { return }
+        var same = 0
+        while same < min(old.items.count,items.count), old.items[same] == items[same] { same += 1 }
+        // The item before the first change may be spaced differently now that something else follows it.
+        let start = max(0,same-1)
+        let pieces = Markdown.attributed(items,from:start,size:size,color:color)
+        let text = NSMutableAttributedString()
+        pieces.forEach { text.append($0) }
         let kept = view.selectedRange()
-        view.show(Markdown.attributed(items,size:size,color:color))
+        view.show(text,from:old.lengths.prefix(start).reduce(0,+))
+        old.items = items
+        old.lengths = old.lengths.prefix(start) + pieces.map(\.length)
         if kept.length > 0, NSMaxRange(kept) <= view.textStorage?.length ?? 0 { view.setSelectedRange(kept) }
     }
     func sizeThatFits(_ proposal: ProposedViewSize,nsView view: NSTextView,context: Context) -> CGSize? {
@@ -332,7 +365,7 @@ private final class SidewaysScroll: NSScrollView {
 }
 private struct CodeText: NSViewRepresentable {
     let text, language: String
-    final class Coordinator { var text: String? }
+    final class Coordinator { var text: String?; var size = NSSize.zero }
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = SidewaysScroll()
@@ -349,11 +382,11 @@ private struct CodeText: NSViewRepresentable {
         guard context.coordinator.text != text, let view = scroll.documentView as? NSTextView else { return }
         context.coordinator.text = text
         view.textStorage?.setAttributedString(Markdown.code(text,language:language,size:13))
-        view.setFrameSize(measure(view))
+        context.coordinator.size = measure(view)
+        view.setFrameSize(context.coordinator.size)
     }
     func sizeThatFits(_ proposal: ProposedViewSize,nsView scroll: NSScrollView,context: Context) -> CGSize? {
-        guard let view = scroll.documentView as? NSTextView else { return nil }
-        let size = measure(view)
+        let size = context.coordinator.size
         return CGSize(width:proposal.width.map { $0.isFinite ? $0 : size.width } ?? size.width,height:max(size.height,16))
     }
 }
@@ -390,7 +423,7 @@ struct QuietButton: ButtonStyle {
     }
 }
 
-private struct CodeBlock: View {
+private struct CodeBlock: View, Equatable {
     let language, text: String
     var body: some View {
         VStack(alignment:.leading,spacing:0) {
@@ -406,7 +439,7 @@ private struct CodeBlock: View {
     }
 }
 
-private struct TableBlock: View {
+private struct TableBlock: View, Equatable {
     let header: [String], alignment: [Int], rows: [[String]]
     private func cell(_ text: String,_ column: Int,bold: Bool) -> some View {
         let edge: HorizontalAlignment = alignment[column] == 0 ? .center : alignment[column] == 1 ? .trailing : .leading
@@ -425,16 +458,28 @@ private struct TableBlock: View {
     }
 }
 
+/// Remembers how far a growing reply has been parsed.
+private final class Reader {
+    private var text = "", place = Markdown.Place()
+    func blocks(_ new: String) -> [Block] {
+        if !new.utf8.starts(with:text.utf8) { place = Markdown.Place() }
+        text = new
+        return Markdown.parse(new,from:&place)
+    }
+}
+
 struct MarkdownView: View, Equatable {
     let text: String
+    @Stored private var reader = Reader()
+    static func == (a: MarkdownView,b: MarkdownView) -> Bool { a.text == b.text }
     var body: some View {
-        let blocks = Markdown.parse(text)
+        let blocks = reader.blocks(text)
         VStack(alignment:.leading,spacing:14) {
             ForEach(blocks.indices,id:\.self) { i in
                 switch blocks[i] {
                 case .prose(let items): ProseText(items:items)
-                case .code(let language,let code): CodeBlock(language:language,text:code)
-                case .table(let header,let alignment,let rows): TableBlock(header:header,alignment:alignment,rows:rows)
+                case .code(let language,let code): CodeBlock(language:language,text:code).equatable()
+                case .table(let header,let alignment,let rows): TableBlock(header:header,alignment:alignment,rows:rows).equatable()
                 case .rule: Rectangle().fill(Ink.hairline).frame(height:1).padding(.vertical,4)
                 }
             }

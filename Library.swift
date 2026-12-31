@@ -149,14 +149,16 @@ final class Library: ObservableObject {
     func remove(_ id: UUID) {
         guard id != running, let item = chats.first(where:{ $0.id == id }) else { return }
         do {
-            try files.trash(item)
+            try saving.sync { try files.trash(item) }
             chats.removeAll { $0.id == id }
             if current == id { draft = ""; newChat() }
             drafts[id] = nil
         } catch { issue = "Couldn’t move the chat to Trash. \(error.localizedDescription)" }
     }
+    private let saving = DispatchQueue(label:"local.models.saving",qos:.utility)
     private func persist(_ chat: Chat) {
-        do { try files.save(chat); lastSave = Date() }
+        // Waits for a save already under way, so the newer version always lands last.
+        do { try saving.sync { try files.save(chat) }; lastSave = Date() }
         catch { issue = "Couldn’t save this chat. \(error.localizedDescription)" }
     }
 
@@ -232,11 +234,27 @@ final class Library: ObservableObject {
         focus += 1
     }
     @discardableResult private func commit() -> Int? {
-        guard let i = chats.firstIndex(where:{ $0.id == running }), let last = chats[i].turns.indices.last else { return nil }
-        chats[i].turns[last].content = reply.text
-        chats[i].turns[last].thoughts = reply.thoughts.isEmpty ? nil : reply.thoughts
-        chats[i].turns[last].thoughtSeconds = reply.thoughtSeconds
+        guard let i = chats.firstIndex(where:{ $0.id == running }), !chats[i].turns.isEmpty else { return nil }
+        chats[i] = answered(chats[i])
         return i
+    }
+    private func answered(_ chat: Chat) -> Chat {
+        var item = chat
+        let last = item.turns.count-1
+        item.turns[last].content = reply.text
+        item.turns[last].thoughts = reply.thoughts.isEmpty ? nil : reply.thoughts
+        item.turns[last].thoughtSeconds = reply.thoughtSeconds
+        return item
+    }
+    /// Saves the reply so far in the background. The chat list only changes when the reply ends, so the window isn't redrawn.
+    private func keepDraft() {
+        lastSave = Date()
+        guard let chat = chats.first(where:{ $0.id == running }), !chat.turns.isEmpty else { return }
+        let item = answered(chat)
+        saving.async { [weak self,files] in
+            do { try files.save(item) }
+            catch { DispatchQueue.main.async { self?.issue = "Couldn’t save this chat. \(error.localizedDescription)" } }
+        }
     }
 
     // MARK: Model in memory
@@ -290,7 +308,7 @@ final class Library: ObservableObject {
         case "memory": memory = e.bytes ?? 0
         case "delta" where running != nil, "thought" where running != nil:
             reply.add(e.text,thought:e.kind == "thought")
-            if Date().timeIntervalSince(lastSave) > 2, let i = commit() { persist(chats[i]) }
+            if Date().timeIntervalSince(lastSave) > 2 { keepDraft() }
         case "progress" where running != nil:
             if let p = e.prefill { reply.prefill = p }
             if let t = e.tokens { reply.tokens = t; reply.tps = e.tps }

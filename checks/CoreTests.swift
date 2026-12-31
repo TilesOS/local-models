@@ -73,6 +73,16 @@ import Foundation
         var crashes = 0
         for n in 0...text.count { crashes += Markdown.parse(String(text.prefix(n))).isEmpty && n > 3 ? 1 : 0 }
         expect(crashes,0,"every prefix renders")
+        let tricky = text + "\n\n~~~\nopen | fence\n~~~\r\nCafé 👩‍👩‍👧 | x\n|-|-|\n| é | 1 |\nafter\n\n* a\n\n  b\n\n    - c\n> q\n> r\n\n***\n1) z\n\n```\nnever closed\n| a | b |\n|-|-|\n"
+        for step in [1,3,17] {
+            var place = Markdown.Place(), wrong = 0, end = tricky.startIndex
+            while end < tricky.endIndex {
+                end = tricky.index(end,offsetBy:step,limitedBy:tricky.endIndex) ?? tricky.endIndex
+                let part = String(tricky[..<end])
+                if Markdown.parse(part,from:&place) != Markdown.parse(part) { wrong += 1 }
+            }
+            expect(wrong,0,"reading on from \(step) more characters matches a full read")
+        }
         let long = String(repeating:text+"\n\n",count:120), start = Date()
         _ = Markdown.parse(long)
         let ms = Date().timeIntervalSince(start)*1000
