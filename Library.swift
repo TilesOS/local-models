@@ -1,331 +1,362 @@
 import AppKit
 import SwiftUI
 
-struct Model: Codable, Identifiable {
-    let id, name, engine, variant, path, size, detail: String
-    let pi: Bool?
-    let port: Int?
-    var label: String { id.hasPrefix("qwen") && id != "qwen4" ? "\(name) · \(variant.suffix(5))" : name }
-    var folder: URL { Locations.agents.appendingPathComponent(path) }
-}
+enum Phase { case idle, loading, ready, generating, halting, stopping }
 
-enum Locations {
-    static let agents = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents/Agents")
-    static let runtime = agents.appendingPathComponent("Local Models/runtime/app-omlx-mac26-arm64@36/bin/python")
-    static let resources = Bundle.main.resourceURL!
-    static let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("Local Models")
-}
+/// The reply being written. Kept apart from the chats so each token redraws one message, not the window.
+@MainActor
+final class Reply: ObservableObject {
+    @Published private(set) var text = ""
+    @Published private(set) var thoughts = ""
+    @Published private(set) var revision = 0
+    @Published var tokens = 0
+    @Published var tps: Double?
+    @Published var prefill: Double?
+    private(set) var thoughtSeconds: Double?
+    private var waiting: (text:String,thoughts:String) = ("","")
+    private var scheduled = false
+    private var thinkingSince: Date?
 
-struct Turn: Identifiable, Codable, Equatable {
-    var id = UUID()
-    var role: String
-    var content: String
-    var partial = false
-    var user: Bool { role == "user" }
-}
-
-struct Chat: Identifiable, Codable {
-    var id = UUID()
-    var model: String
-    var date = Date()
-    var turns: [Turn] = []
-    var title: String { String((turns.first?.content ?? "New chat").split(whereSeparator: { $0.isWhitespace }).joined(separator: " ").prefix(80)) }
-}
-
-struct ChatFiles {
-    let directory: URL
-
-    func file(_ id: UUID) -> URL { directory.appendingPathComponent(id.uuidString + ".json") }
-    func load() throws -> ([Chat], Int) {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let urls = try FileManager.default.contentsOfDirectory(at: directory,includingPropertiesForKeys: nil)
-        var chats: [Chat] = []
-        var unreadable = 0
-        for url in urls where url.pathExtension == "json" {
-            if var chat = try? JSONDecoder().decode(Chat.self,from: Data(contentsOf:url)),
-               chat.id.uuidString == url.deletingPathExtension().lastPathComponent {
-                if chat.turns.last?.user == true {
-                    chat.turns.append(Turn(role:"assistant",content:"",partial:true))
-                }
-                chats.append(chat)
-            } else { unreadable += 1 }
+    func reset() {
+        text = ""; thoughts = ""; waiting = ("",""); tokens = 0; tps = nil; prefill = nil
+        thoughtSeconds = nil; thinkingSince = nil
+    }
+    func add(_ piece: String,thought: Bool) {
+        if thought {
+            if thinkingSince == nil { thinkingSince = Date() }
+            waiting.thoughts += piece
+        } else {
+            endThinking()
+            waiting.text += piece
         }
-        return (chats.sorted { $0.date > $1.date },unreadable)
+        guard !scheduled else { return }
+        scheduled = true
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.05) { self.flush() }
     }
-    func save(_ chat: Chat) throws {
-        let data = try JSONEncoder().encode(chat)
-        let url = file(chat.id)
-        try data.write(to:url,options:.atomic)
-        try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:url.path)
+    func flush() {
+        scheduled = false
+        guard !waiting.text.isEmpty || !waiting.thoughts.isEmpty else { return }
+        if !waiting.thoughts.isEmpty { thoughts += waiting.thoughts }
+        if !waiting.text.isEmpty { text += waiting.text }
+        waiting = ("","")
+        prefill = nil
+        revision += 1
     }
-    func trash(_ chat: Chat) throws {
-        try FileManager.default.trashItem(at:file(chat.id),resultingItemURL:nil)
+    func endThinking() {
+        if let since = thinkingSince, thoughtSeconds == nil { thoughtSeconds = Date().timeIntervalSince(since) }
     }
-}
-
-struct WorkerEvent: Decodable {
-    let kind, text: String
-}
-
-final class Worker {
-    private let task = Process()
-    private let input = Pipe()
-    private let output = Pipe()
-    private let writes = DispatchQueue(label:"local.models.input")
-    private let receive: (WorkerEvent) -> Void
-    private let ended: (Int32) -> Void
-
-    init(_ model: Model, options:Options, receive: @escaping (WorkerEvent) -> Void, ended: @escaping (Int32) -> Void) throws {
-        self.receive = receive
-        self.ended = ended
-        task.executableURL = Locations.runtime
-        task.arguments = ["-I","-B","-u",Locations.resources.appendingPathComponent("worker.py").path,model.id,try options.arguments()]
-        task.environment = ["HOME":FileManager.default.homeDirectoryForCurrentUser.path, "USER":NSUserName(),
-                            "TMPDIR":NSTemporaryDirectory(),"PATH":"/usr/bin:/bin:/usr/sbin:/sbin"]
-        task.currentDirectoryURL = Locations.agents
-        task.standardInput = input
-        task.standardOutput = output
-        task.standardError = FileHandle.nullDevice
-        try task.run()
-        DispatchQueue.global(qos:.userInitiated).async { [self] in
-            let stream = output.fileHandleForReading
-            var buffer = Data()
-            while true {
-                let chunk = stream.availableData
-                if chunk.isEmpty { break }
-                buffer.append(chunk)
-                while let nl = buffer.firstIndex(of:10) {
-                    if let msg = try? JSONDecoder().decode(WorkerEvent.self,from:buffer[..<nl]) {
-                        DispatchQueue.main.async { receive(msg) }
-                    }
-                    buffer.removeSubrange(...nl)
-                }
-            }
-            task.waitUntilExit()
-            let status = task.terminationStatus
-            DispatchQueue.main.async { ended(status) }
-        }
-    }
-
-    func send(_ turns: [Turn]) throws {
-        let messages = turns.map { ["role":$0.role,"content":$0.content] }
-        var data = try JSONSerialization.data(withJSONObject:["messages":messages])
-        data.append(10)
-        let payload = data
-        writes.async { [self] in
-            do { try input.fileHandleForWriting.write(contentsOf:payload) }
-            catch { DispatchQueue.main.async { self.receive(WorkerEvent(kind:"error", text:error.localizedDescription)) } }
-        }
-    }
-
-    func stop() {
-        writes.async { [self] in try? input.fileHandleForWriting.close() }
-    }
-}
-
-enum Phase: String {
-    case idle = "Unloaded", loading = "Loading", ready = "Ready", generating = "Responding", stopping = "Unloading"
 }
 
 @MainActor
 final class Library: ObservableObject {
-    let models: [Model]
-    let files: ChatFiles
-    @Published var options: Options
-    @Published var model: Model
-    @Published var chats: [Chat] = []
-    @Published var chat: Chat
+    @Published private(set) var models: [Model] = []
+    @Published private(set) var chats: [Chat] = []
+    /// The chat on screen. Nil is a new chat.
+    @Published private(set) var current: UUID?
+    /// The model for the chat on screen, which may differ from the one in memory.
+    @Published private(set) var model: Model
+    @Published private(set) var options: Options
+    @Published private(set) var loaded: Model?
+    @Published private(set) var phase = Phase.idle
+    /// The chat being answered.
+    @Published private(set) var running: UUID?
+    @Published private(set) var memory: Int64 = 0
+    @Published private(set) var speeds: [String:Double]
     @Published var draft = ""
-    @Published var phase = Phase.idle
     @Published var issue: String?
-    @Published var saveIssue: String?
     @Published var focus = 0
-    @Published var tab = 0
+    @Published var sheet: Sheet?
+    @Published var picking = false
+    @Published var renaming: Chat?
+    @Published var deleting: Chat?
+    var openChat: Chat? { chats.first { $0.id == current } }
+    let reply = Reply()
+    let files: ChatFiles
+
+    enum Sheet: String, Identifiable { case settings, runtimes, add; var id: String { rawValue } }
+
     private var worker: Worker?
-    private var pendingSend = false
-    private var pendingProject: URL?
-    private var drafts: [String:String] = [:]
+    private var loadedKey: [String] = []
+    private var next: Model?
+    private var project: URL?
+    private var number = 0
+    private var drafts: [UUID?:String] = [:]
     private var lastSave = Date.distantPast
-    private var hitLimit = false
 
-    var busy: Bool { phase == .generating || phase == .loading || phase == .stopping }
-    var canSend: Bool { !busy && !draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }
-    var draftKey: String { chat.turns.isEmpty ? model.id : chat.id.uuidString }
+    var chat: Chat? { current.flatMap { id in chats.first { $0.id == id } } }
+    var replying: Bool { running != nil && running == current }
+    var canSend: Bool { running == nil && model.installed && !draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }
+    var modelIsLoaded: Bool { loaded?.id == model.id && (phase == .ready || phase == .generating || phase == .halting) }
 
-    init(folder: URL = Locations.support.appendingPathComponent("Chats")) {
-        let url = Locations.resources.appendingPathComponent("models.json")
-        // The catalog ships inside the signed application.
-        models = try! JSONDecoder().decode([Model].self,from:Data(contentsOf:url))
-        let initial = UserDefaults.standard.string(forKey:"lastModel")
-        let first = models.first { $0.id == initial } ?? models[0]
-        options = Options.read(first)
+    init(folder: URL = Locations.support.appendingPathComponent("Chats"),builtin: Data? = nil) {
+        let data = builtin ?? (try? Data(contentsOf:Locations.resources.appendingPathComponent("models.json"))) ?? Data()
+        let list = Catalog.load(builtin:data,added:Catalog.readAdded())
+        let last = UserDefaults.standard.string(forKey:"lastModel")
+        let first = list.first { $0.id == last } ?? list.first ?? .missing("none")
+        models = list
         model = first
-        chat = Chat(model:first.id)
+        options = Options.read(first)
+        speeds = UserDefaults.standard.dictionary(forKey:"speeds") as? [String:Double] ?? [:]
         files = ChatFiles(directory:folder)
         do {
             let (history,skipped) = try files.load()
             chats = history
-            if skipped > 0 { saveIssue = "Couldn’t open \(skipped) saved chats. Their files are unchanged." }
-        } catch { saveIssue = "Can’t open the chat folder. \(error.localizedDescription)" }
+            if skipped > 0 { issue = "Couldn’t open \(skipped) saved \(skipped == 1 ? "chat" : "chats"). The files are unchanged." }
+        } catch { issue = "Can’t open the chat folder. \(error.localizedDescription)" }
     }
 
-    func save() {
-        guard !chat.turns.isEmpty else { return }
-        chat.date = Date()
-        chats.removeAll { $0.id == chat.id }
-        chats.insert(chat,at:0)
-        do { try files.save(chat); lastSave = Date() }
-        catch { saveIssue = "Couldn’t save this chat. \(error.localizedDescription)" }
-    }
+    func named(_ id: String) -> Model { models.first { $0.id == id } ?? .missing(id) }
 
-    func remove(_ item: Chat) {
-        guard !busy else { return }
-        do {
-            try files.trash(item)
-            chats.removeAll { $0.id == item.id }
-            drafts[item.id.uuidString] = nil
-            if chat.id == item.id { draft = ""; newChat() }
-        } catch { issue = "Couldn’t move the chat to Trash. \(error.localizedDescription)" }
-    }
+    // MARK: Chats
 
-    func newChat() { select(model) }
-
-    func select(_ next: Model, history: Chat? = nil) {
-        guard !busy else { return }
-        if model.id != next.id && worker != nil { unload() }
-        drafts[draftKey] = draft
-        options = Options.read(next)
+    private func show(_ id: UUID?,_ next: Model) {
+        drafts[current] = draft
+        current = id
+        draft = drafts[id] ?? ""
         model = next
-        chat = history ?? Chat(model:next.id)
-        draft = drafts[draftKey] ?? ""
+        options = Options.read(next)
         issue = nil
         focus += 1
-        UserDefaults.standard.set(next.id,forKey:"lastModel")
+        if next.installed { UserDefaults.standard.set(next.id,forKey:"lastModel") }
     }
-
-    func open(_ item: Chat) {
-        guard let next = models.first(where: { $0.id == item.model }) else {
-            issue = "This model isn’t installed."
-            return
-        }
-        select(next,history:item)
+    func open(_ id: UUID) {
+        guard id != current, let chat = chats.first(where:{ $0.id == id }) else { return }
+        show(id,named(chat.model))
     }
-
-    func load() {
-        guard worker == nil else { return }
-        phase = .loading
-        issue = nil
+    func newChat() { show(nil,model.installed ? model : models.first ?? model) }
+    /// A chat keeps its model, so picking another one starts a new chat. Text you were typing comes along.
+    func choose(_ item: Model) {
+        guard item.id != model.id else { focus += 1; return }
+        let text = draft
+        if current != nil { draft = "" }
+        show(nil,item)
+        if !text.isEmpty { draft = text }
+    }
+    func rename(_ id: UUID,_ name: String) {
+        guard let i = chats.firstIndex(where:{ $0.id == id }) else { return }
+        let name = name.trimmingCharacters(in:.whitespacesAndNewlines)
+        chats[i].name = name.isEmpty ? nil : name
+        persist(chats[i])
+    }
+    func remove(_ id: UUID) {
+        guard id != running, let item = chats.first(where:{ $0.id == id }) else { return }
         do {
-            worker = try Worker(model,options:options,receive:{ [weak self] in self?.receive($0) },ended:{ [weak self] in self?.exit($0) })
-        } catch {
-            phase = .idle
-            pendingSend = false
-            pendingProject = nil
-            issue = "Can’t start the runtime in Documents/Agents. \(error.localizedDescription)"
-        }
+            try files.trash(item)
+            chats.removeAll { $0.id == id }
+            if current == id { draft = ""; newChat() }
+            drafts[id] = nil
+        } catch { issue = "Couldn’t move the chat to Trash. \(error.localizedDescription)" }
     }
+    private func persist(_ chat: Chat) {
+        do { try files.save(chat); lastSave = Date() }
+        catch { issue = "Couldn’t save this chat. \(error.localizedDescription)" }
+    }
+
+    // MARK: Replies
 
     func send() {
         guard canSend else { return }
-        if phase == .idle { pendingSend = true; load(); return }
-        guard phase == .ready, let worker else { return }
-        let text = draft.trimmingCharacters(in:.whitespacesAndNewlines)
-        drafts[draftKey] = nil
+        var item = chat ?? Chat(model:model.id)
+        item.turns += [Turn(role:"user",content:draft.trimmingCharacters(in:.whitespacesAndNewlines)),
+                       Turn(role:"assistant",content:"",partial:true)]
         draft = ""
-        issue = nil
-        hitLimit = false
-        let user = Turn(role:"user",content:text)
-        // Don't send interrupted exchanges back to the model.
-        var context: [Turn] = []
-        if !options.system.isEmpty { context.append(Turn(role:"system",content:options.system)) }
-        for i in stride(from:1,to:chat.turns.count,by:2) where !chat.turns[i].partial {
-            context.append(contentsOf:chat.turns[(i-1)...i])
-        }
-        chat.turns += [user,Turn(role:"assistant",content:"",partial:true)]
-        phase = .generating
-        save()
-        do { try worker.send(context + [user]) }
-        catch { failed(error.localizedDescription) }
+        drafts[item.id] = nil
+        begin(item)
     }
-
+    /// Answer the last question again.
     func retry() {
-        guard !busy,chat.turns.count >= 2,chat.turns.last?.partial == true else { return }
-        draft = chat.turns[chat.turns.count-2].content
-        chat.turns.removeLast(2)
-        send()
+        guard running == nil, model.installed, var item = chat, item.turns.count >= 2 else { return }
+        item.turns[item.turns.count-1] = Turn(role:"assistant",content:"",partial:true)
+        begin(item)
+    }
+    private func begin(_ chat: Chat) {
+        var item = chat
+        item.date = Date()
+        chats.removeAll { $0.id == item.id }
+        chats.insert(item,at:0)
+        current = item.id
+        running = item.id
+        issue = nil
+        reply.reset()
+        persist(item)
+        let wanted = named(item.model)
+        if phase == .ready, loaded?.id == wanted.id, loadedKey == Options.read(wanted).loadKey(wanted.family) { dispatch() }
+        else if phase != .loading || loaded?.id != wanted.id { bring(wanted) }
+    }
+    private func dispatch() {
+        guard let worker, let item = chats.first(where:{ $0.id == running }) else { return }
+        let settings = Options.read(named(item.model))
+        number += 1
+        phase = .generating
+        lastSave = Date()
+        do { try worker.ask(number,item.messages(system:settings.system),settings) }
+        catch { finish("failed",note:error.localizedDescription); phase = .ready }
+    }
+    /// Stop the reply. The model stays in memory.
+    func stop() {
+        guard running != nil else { return }
+        switch phase {
+        case .generating:
+            phase = .halting
+            worker?.cancel(number)
+            let asked = number
+            DispatchQueue.main.asyncAfter(deadline:.now()+10) { [weak self] in
+                guard let self, self.phase == .halting, self.number == asked else { return }
+                self.issue = "\(self.loaded?.title ?? "The model") is still finishing. Unload it to stop right away."
+            }
+        case .halting: break
+        default: unload()
+        }
+    }
+    private func finish(_ outcome: String?,note: String? = nil,stats: Stats? = nil) {
+        reply.flush()
+        reply.endThinking()
+        if let i = commit() {
+            let last = chats[i].turns.count-1
+            chats[i].turns[last].partial = outcome != nil
+            chats[i].turns[last].outcome = outcome
+            chats[i].turns[last].note = note
+            chats[i].turns[last].stats = stats
+            persist(chats[i])
+        }
+        running = nil
+        reply.reset()
+        focus += 1
+    }
+    @discardableResult private func commit() -> Int? {
+        guard let i = chats.firstIndex(where:{ $0.id == running }), let last = chats[i].turns.indices.last else { return nil }
+        chats[i].turns[last].content = reply.text
+        chats[i].turns[last].thoughts = reply.thoughts.isEmpty ? nil : reply.thoughts
+        chats[i].turns[last].thoughtSeconds = reply.thoughtSeconds
+        return i
     }
 
-    private func failed(_ message:String) {
-        if phase == .generating { save() }
-        pendingSend = false
-        pendingProject = nil
-        issue = message
-        if phase == .generating { phase = .ready }
-    }
+    // MARK: Model in memory
 
-    private func receive(_ e:WorkerEvent) {
+    func load() { if running == nil { issue = nil; bring(model) } }
+    private func bring(_ item: Model) {
+        if worker == nil { launch(item) }
+        else { next = item; if phase != .stopping { endWorker() } }
+    }
+    private func launch(_ item: Model) {
+        let settings = Options.read(item)
+        phase = .loading
+        loaded = item
+        loadedKey = settings.loadKey(item.family)
+        memory = 0
+        do {
+            worker = try Worker(item,options:settings,receive:{ [weak self] in self?.receive($0) },ended:{ [weak self] in self?.exited($0) })
+        } catch {
+            phase = .idle
+            loaded = nil
+            fail("Can’t start the runtime in Documents/Agents. \(error.localizedDescription)")
+        }
+    }
+    private func endWorker() { phase = .stopping; worker?.stop() }
+    func unload() {
+        next = nil
+        project = nil
+        if running != nil { finish("stopped") }
+        if worker != nil, phase != .stopping { endWorker() }
+    }
+    private func fail(_ message: String) {
+        project = nil
+        if running != nil { finish("failed",note:message) } else { issue = message }
+    }
+    private func exited(_ status: Int32) {
+        let expected = phase == .stopping
+        worker = nil
+        loaded = nil
+        memory = 0
+        phase = .idle
+        if let item = next { next = nil; launch(item) }
+        else if !expected { fail("The runtime ended unexpectedly (\(status)). Send again to reload the model.") }
+    }
+    private func receive(_ e: WorkerEvent) {
         guard phase != .stopping else { return }
         switch e.kind {
         case "ready":
             phase = .ready
-            if pendingSend { pendingSend = false; send() }
-            else if let project = pendingProject { pendingProject = nil; launchPi(project) }
-            else { focus += 1 }
-        case "delta" where phase == .generating:
-            chat.turns[chat.turns.count-1].content += e.text
-            if Date().timeIntervalSince(lastSave)>2 { save() }
-        case "limit": hitLimit = true
-        case "done" where phase == .generating:
-            chat.turns[chat.turns.count-1].partial = false
-            if hitLimit { issue = "Reply reached the selected token limit. Ask the model to continue." }
+            if running != nil { dispatch() }
+            else if let folder = project { project = nil; launchPi(folder) }
+        case "memory": memory = e.bytes ?? 0
+        case "delta" where running != nil, "thought" where running != nil:
+            reply.add(e.text,thought:e.kind == "thought")
+            if Date().timeIntervalSince(lastSave) > 2, let i = commit() { persist(chats[i]) }
+        case "progress" where running != nil:
+            if let p = e.prefill { reply.prefill = p }
+            if let t = e.tokens { reply.tokens = t; reply.tps = e.tps }
+        case "done" where running != nil:
+            let stopped = e.stats?.reason == "cancelled"
+            if !stopped, let speed = e.stats?.tps, let id = loaded?.id, (e.stats?.output ?? 0) > 15 {
+                speeds[id] = speed
+                UserDefaults.standard.set(speeds,forKey:"speeds")
+            }
             phase = .ready
-            save()
-            focus += 1
-        case "error": failed(e.text)
-        case "fatal": failed(e.text); phase = .stopping
+            finish(stopped ? "stopped" : nil,
+                   note:e.stats?.reason == "length" ? "Reached the maximum reply length. Ask the model to continue, or raise the limit in its settings." : nil,
+                   stats:e.stats)
+        case "error": phase = .ready; fail(e.text)
+        case "fatal": fail(e.text); phase = .stopping
         default: break
         }
     }
 
-    private func exit(_ status:Int32) {
-        if phase != .stopping {
-            failed("The runtime ended unexpectedly (\(status)). Load the model to retry.")
+    // MARK: Settings and list
+
+    func apply(_ values: Options) {
+        values.write(for:model)
+        options = values
+        if needsReload(values) { unload() }
+    }
+    func needsReload(_ values: Options) -> Bool { loaded?.id == model.id && loadedKey != values.loadKey(model.family) }
+    func setThinking(_ on: Bool) { options.thinking = on; options.write(for:model) }
+
+    func add(_ entry: [String:Any]) {
+        guard let id = entry["id"] as? String else { return }
+        var entries = Catalog.readAdded()
+        entries.removeAll { $0["id"] as? String == id }
+        entries.append(entry)
+        saveList(entries)
+        if let item = models.first(where:{ $0.id == id }), model.id != id { choose(item) }
+    }
+    func forget(_ item: Model) {
+        guard item.added == true, loaded?.id != item.id else { return }
+        saveList(Catalog.readAdded().filter { $0["id"] as? String != item.id })
+        if model.id == item.id {
+            if current == nil, let first = models.first { choose(first) } else { model = .missing(item.id) }
         }
-        worker = nil
-        phase = .idle
+    }
+    private func saveList(_ entries: [[String:Any]]) {
+        do { try Catalog.writeAdded(entries) }
+        catch { issue = "Couldn’t save the model list. \(error.localizedDescription)"; return }
+        let data = (try? Data(contentsOf:Locations.resources.appendingPathComponent("models.json"))) ?? Data()
+        models = Catalog.load(builtin:data,added:entries)
     }
 
-    func unload() {
-        guard worker != nil, phase != .stopping else { return }
-        if phase == .generating { save() }
-        pendingSend = false
-        pendingProject = nil
-        phase = .stopping
-        worker?.stop()
-    }
+    // MARK: Pi
 
     func chooseProject() {
-        guard !busy,model.pi == true else { return }
+        guard running == nil, model.pi == true else { return }
         let panel = NSOpenPanel()
         panel.message = "Choose a folder where Pi can read files, edit code and run commands. Keep this model loaded while using Pi."
         panel.prompt = "Open Pi"
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK,let folder = panel.url else { return }
-        if phase == .idle { pendingProject = folder; load() }
-        else { launchPi(folder) }
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        if phase == .ready, loaded?.id == model.id { launchPi(folder) }
+        else { project = folder; if !(phase == .loading && loaded?.id == model.id) { bring(model) } }
     }
-
     private func launchPi(_ folder: URL) {
-        func quote(_ str:String) -> String { "'" + str.replacingOccurrences(of:"'",with:"'\\''") + "'" }
+        guard let item = loaded else { return }
+        let settings = Options.read(item)
+        func quote(_ str: String) -> String { "'" + str.replacingOccurrences(of:"'",with:"'\\''") + "'" }
         let tool = Locations.resources.appendingPathComponent("pi")
-        var environment = "export FLINT_RUNTIME=" + quote(options.profile) + "\n"
-        if model.id == "flint" && options.version != "original" {
-            environment += "export LOCAL_REC_VERSION=" + quote(options.version) + "\n"
+        var environment = "export FLINT_RUNTIME=" + quote(settings.profile) + "\n"
+        if item.family == .rec && settings.version != "original" {
+            environment += "export LOCAL_REC_VERSION=" + quote(settings.version) + "\n"
         }
-        let script = "#!/bin/bash\nset -eu\ncd -- " + quote(folder.path) + "\n" + environment + "exec " + quote(tool.path) + " " + quote(model.id) + "\n"
+        let script = "#!/bin/bash\nset -eu\ncd -- " + quote(folder.path) + "\n" + environment + "exec " + quote(tool.path) + " " + quote(item.id) + "\n"
         let file = Locations.support.appendingPathComponent("Pi-\(UUID().uuidString).command")
         do {
             try Data(script.utf8).write(to:file,options:.withoutOverwriting)

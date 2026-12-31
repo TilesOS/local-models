@@ -26,7 +26,7 @@ def run(m):
         return event
     try:
         signal.alarm(270)
-        assert read()['kind']=='ready'
+        while read()['kind']!='ready':pass
         print('Ready',round(time.monotonic()-t,1),flush=True)
         if m.get("pi"):
             pi=sp.run([root/'pi',m["id"],"--help"],stdout=sp.PIPE,stderr=sp.STDOUT,env=env,cwd=pathlib.Path(__file__).resolve().parents[1],timeout=60,text=True)
@@ -35,7 +35,7 @@ def run(m):
         history=[]
         for prompt in ['What is 7 + 5? Reply with just the number.', 'Add one to your previous answer. Reply with just the number.']:
             history.append(dict(role="user",content=prompt))
-            child.stdin.write(json.dumps(dict(messages=history,limit=384))+'\n')
+            child.stdin.write(json.dumps(dict(id=len(history),messages=history,options=dict(config,limit=1024)))+'\n')
             child.stdin.flush()
             answer=""
             while True:

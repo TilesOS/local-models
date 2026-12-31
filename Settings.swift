@@ -1,9 +1,7 @@
 import SwiftUI
 import AppKit
 
-enum Family: String, CaseIterable, Identifiable {
-    case rec, ollama, llama, mlx
-    var id: String { rawValue }
+extension Family {
     var name: String {
         switch self {
         case .rec: return "rec"
@@ -44,52 +42,6 @@ enum Family: String, CaseIterable, Identifiable {
     }
 }
 
-extension Model {
-    var family: Family {
-        switch id { case "inkling":return .ollama; case "flint":return .rec; case "qwen4":return .llama; default:return .mlx }
-    }
-}
-
-struct Options: Codable {
-    var version = "original"
-    var context = 32768
-    var limit = 4096
-    var profile = "prefill"
-    var flash = "auto"
-    var cache = "f16"
-    var threads = 0
-    var batch = 2048
-    var kv = 0
-    var helper = true
-    var effort = "low"
-    var custom = false
-    var temp = 0.65
-    var topP = 0.95
-    var topK = 40
-    var seed = -1
-    var system = ""
-
-    init(_ model: Model) {
-        if model.id == "flint" { context = 262144 }
-        if model.id == "qwen4" { temp = 1; topK = 20 }
-        if model.id == "muse" { temp = 0; topK = 64 }
-    }
-    static func read(_ model: Model) -> Self {
-        guard let data = UserDefaults.standard.data(forKey:"options."+model.id),
-              let saved = try? JSONDecoder().decode(Self.self,from:data) else { return Self(model) }
-        return saved
-    }
-    func write(for model: Model) {
-        UserDefaults.standard.set(try? JSONEncoder().encode(self),forKey:"options."+model.id)
-    }
-    func arguments() throws -> String {
-        var settings = self
-        settings.system = "" // System prompts belong in the message pipe, never the process list.
-        return String(decoding:try JSONEncoder().encode(settings),as:UTF8.self)
-    }
-    var displayVersion: String { version.replacingOccurrences(of:"_",with:" / ") }
-}
-
 struct ModelSettings: View {
     @ObservedObject var lib: Library
     @Environment(\.dismiss) private var dismiss
@@ -103,13 +55,48 @@ struct ModelSettings: View {
         VStack(spacing:0) {
             HStack {
                 VStack(alignment:.leading,spacing:5) {
-                    Text("\(model.label) settings").font(.title2.weight(.semibold))
-                    Text("Saved for this model on this Mac. Changes apply on the next load.").font(.callout).foregroundStyle(.secondary)
+                    Text("\(model.title) settings").font(.title2.weight(.semibold))
+                    Text("Saved for this model on this Mac.").font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
             }.padding(20)
             Divider()
             Form {
+                Section("System instructions") {
+                    TextField("System instructions",text:$values.system,prompt:Text("Optional. Sent with every chat that uses this model."),axis:.vertical)
+                        .labelsHidden().lineLimit(3...8)
+                }
+                Section("Replies") {
+                    if model.canToggleThinking { Toggle("Think before answering",isOn:$values.thinking) }
+                    if let efforts = model.efforts, values.thinking || !model.canToggleThinking {
+                        Picker("Thinking effort",selection:$values.effort) {
+                            ForEach(efforts,id:\.self) { Text($0 == "xhigh" ? "Extra high" : $0.capitalized).tag($0) }
+                        }
+                    }
+                    Picker("Context length",selection:$values.context) {
+                        ForEach(contexts,id:\.self) { n in
+                            Text("\(n.formatted()) tokens").tag(n)
+                        }
+                    }.onChange(of:values.context) { _,n in values.limit = min(values.limit,n/2) }
+                    Picker("Maximum reply",selection:$values.limit) {
+                        ForEach([128,256,512,1024,2048,4096,8192].filter { $0<values.context },id:\.self) { n in
+                            Text("\(n.formatted()) tokens").tag(n)
+                        }
+                    }
+                }
+                Section("Sampling") {
+                    Toggle("Customize sampling",isOn:$values.custom)
+                    if values.custom {
+                        slider("Temperature",value:$values.temp,range:0...2)
+                        slider("Top P",value:$values.topP,range:0.01...1)
+                        Stepper(value:$values.topK,in:1...200) { LabeledContent("Top K",value:"\(values.topK)") }
+                        Text("Lower temperatures favor predictable answers. Top P and Top K limit which tokens the model can choose.").font(.callout).foregroundStyle(.secondary)
+                    }
+                    Toggle("Use a fixed seed",isOn:Binding(get:{values.seed>=0},set:{values.seed = $0 ? 42 : -1}))
+                    if values.seed >= 0 {
+                        TextField("Seed",value:$values.seed,format:.number.grouping(.never)).multilineTextAlignment(.trailing)
+                    }
+                }
                 Section("Runtime") {
                     Picker("Version",selection:$values.version) {
                         Text("Original · \(model.family.original)").tag("original")
@@ -120,54 +107,32 @@ struct ModelSettings: View {
                         if model.family == .rec { values.profile = value=="original" ? "prefill" : "stock" }
                     }
                     if model.family.versions.isEmpty {
-                        Text("Additional versions can be installed from Runtimes in the sidebar.").font(.callout).foregroundStyle(.secondary)
+                        Text("Install more versions from Runtimes in the sidebar.").font(.callout).foregroundStyle(.secondary)
                     }
                     controls
                 }
-                Section("Conversation") {
-                    Picker("Context length",selection:$values.context) {
-                        ForEach(model.id=="flint" ? [4096,8192,16384,32768,65536,131072,262144] : [4096,8192,16384,32768],id:\.self) { n in
-                            Text("\(n.formatted()) tokens").tag(n)
-                        }
-                    }.onChange(of:values.context) { _,n in values.limit = min(values.limit,n/2) }
-                    Picker("Maximum reply",selection:$values.limit) {
-                        ForEach([128,256,512,1024,2048,4096,8192].filter { $0<values.context },id:\.self) { n in
-                            Text("\(n.formatted()) tokens").tag(n)
-                        }
-                    }
-                    VStack(alignment:.leading,spacing:6) {
-                        Text("System instructions")
-                        TextField("Optional instructions for each chat with this model",text:$values.system,axis:.vertical)
-                            .textFieldStyle(.roundedBorder).lineLimit(2...5)
-                    }
-                }
-                Section("Generation") {
-                    Toggle("Customize sampling",isOn:$values.custom)
-                    if values.custom {
-                        slider("Temperature",value:$values.temp,range:0...2)
-                        slider("Top P",value:$values.topP,range:0.01...1)
-                        Stepper("Top K     \(values.topK)",value:$values.topK,in:1...200)
-                        Text("Lower temperatures favor predictable answers. Top P and Top K limit which tokens the model can choose.").font(.callout).foregroundStyle(.secondary)
-                    }
-                    Toggle("Use a fixed seed",isOn:Binding(get:{values.seed>=0},set:{values.seed = $0 ? 42 : -1}))
-                    if values.seed >= 0 {
-                        TextField("Seed",value:$values.seed,format:.number.grouping(.never)).multilineTextAlignment(.trailing)
-                    }
-                }
             }.formStyle(.grouped)
             Divider()
+            if lib.needsReload(values) {
+                Text("These changes need a reload. Saving unloads the model, and your next message loads it again.")
+                    .font(.callout).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,17).padding(.top,12)
+            }
             HStack {
                 Button("Reset Defaults") { values = Options(model) }
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(lib.phase == .ready ? "Save & Unload" : "Save Settings") {
-                    lib.unload()
-                    values.write(for:model)
-                    lib.options = values
+                Button(lib.needsReload(values) ? "Save and Unload" : "Save") {
+                    lib.apply(values)
                     dismiss()
                 }.keyboardShortcut(.defaultAction).disabled(values.seed < -1 || values.seed > 2147483647)
             }.padding(17)
         }.frame(width:545,height:620)
+    }
+
+    private var contexts: [Int] {
+        var sizes = [4096,8192,16384,32768,65536,131072,262144].filter { $0 <= model.longest }
+        if !sizes.contains(values.context) { sizes.append(values.context) }
+        return sizes.sorted()
     }
 
     func slider(_ name:String,value:Binding<Double>,range:ClosedRange<Double>) -> some View {
@@ -194,17 +159,12 @@ struct ModelSettings: View {
             Picker("Key and value cache",selection:$values.cache) {
                 Text("F16").tag("f16"); Text("Q8 · Flash attention on").tag("q8_0")
             }.onChange(of:values.cache) { _,v in if v == "q8_0" { values.flash = "on" } }
-            Stepper("CPU threads     \(values.threads == 0 ? "Auto" : String(values.threads))",value:$values.threads,in:0...20)
+            Stepper(value:$values.threads,in:0...20) { LabeledContent("CPU threads",value:values.threads == 0 ? "Auto" : String(values.threads)) }
         case .ollama:
             Text("Ollama serves one model locally. Context length controls its memory allocation. Pi uses its own chat settings.").font(.callout).foregroundStyle(.secondary)
         case .mlx:
-            if model.id == "muse" {
-                Toggle("Use DFlash assistant (5.2 GiB on disk)",isOn:$values.helper)
-                Picker("Reasoning effort",selection:$values.effort) {
-                    Text("Low").tag("low"); Text("Medium").tag("medium")
-                    Text("High").tag("high"); Text("Extra high").tag("xhigh")
-                }
-            } else {
+            if model.helper != nil { Toggle("Use DFlash assistant (5.2 GiB on disk)",isOn:$values.helper) }
+            if model.engine == "MLX LM" {
                 Picker("Prefill batch size",selection:$values.batch) {
                     ForEach([256,512,1024,2048,4096],id:\.self) { n in Text("\(n) tokens").tag(n) }
                 }
@@ -233,7 +193,7 @@ struct RuntimeManager: View {
     @Stored private var versions: [String] = []
     var body: some View {
         VStack(alignment:.leading,spacing:16) {
-            Text("Runtimes").font(.title.weight(.semibold))
+            Text("Runtimes").font(.title2.weight(.semibold))
             Picker("Runtime",selection:$family) {
                 ForEach(Family.allCases) { f in Text(f.name).tag(f) }
             }.labelsHidden().pickerStyle(.segmented).disabled(action != nil)
@@ -250,7 +210,7 @@ struct RuntimeManager: View {
                             Button {
                                 let users = models.filter { $0.family == family && Options.read($0).version == v }
                                 if users.isEmpty { removing = v }
-                                else { notice = "Switch these models to another version first: " + users.map(\.label).joined(separator:", ") }
+                                else { notice = "Switch these models to another version first: " + users.map(\.title).joined(separator:", ") }
                             } label: { Image(systemName:"trash") }.buttonStyle(.borderless)
                                 .disabled(action != nil).help("Move this additional version to Trash")
                         }
@@ -301,41 +261,121 @@ struct RuntimeManager: View {
         HStack {
             Text(name).monospacedDigit()
             Spacer()
-            Button("Show in Finder") { NSWorkspace.shared.open(path) }.buttonStyle(.link)
+            Button("Show in Finder") { NSWorkspace.shared.open(path) }.buttonStyle(.plain).foregroundStyle(Ink.accent)
         }
     }
 
     func run(_ command:String,_ version:String?=nil) {
         action = command
         notice = command=="check" ? "Checking the publisher’s release feed…" : "Installing a separate copy. This may take a few minutes."
-        let process = Process(), output = Pipe()
-        process.executableURL = Locations.runtime
-        process.arguments = ["-I","-B",Locations.resources.appendingPathComponent("manage.py").path,command,family.id] + (version.map { [$0] } ?? [])
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        process.standardInput = FileHandle.nullDevice
-        process.environment = ["HOME":FileManager.default.homeDirectoryForCurrentUser.path,"PATH":"/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin","TMPDIR":NSTemporaryDirectory(),"USER":NSUserName()]
-        do {
-            try process.run()
-            DispatchQueue.global(qos:.utility).async {
-                let data = output.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit()
-                let result = try? JSONDecoder().decode(Release.self,from:data)
-                DispatchQueue.main.async {
-                    action = nil
-                    if let fault = result?.error {
-                        notice = "Couldn’t complete the \(command). \(fault.prefix(240))"
-                    } else if process.terminationStatus != 0 || result?.version == nil {
-                        notice = "The runtime helper exited. Check your connection and try again."
-                    } else if command == "check" {
-                        remote = result
-                        notice = family == .mlx ? "These are public package versions. They may be older than individual bundled components." : "The installer verifies the downloaded file against the publisher’s SHA-256 digest."
-                    } else {
-                        versions = family.versions
-                        notice = "Installation finished. Select this version in Model Settings to try it."
-                    }
-                }
+        runHelper("manage.py",[command,family.id] + (version.map { [$0] } ?? []),path:"/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin") { data,status in
+            action = nil
+            let result = data.flatMap { try? JSONDecoder().decode(Release.self,from:$0) }
+            if let fault = result?.error {
+                notice = "Couldn’t complete the \(command). \(fault.prefix(240))"
+            } else if status != 0 || result?.version == nil {
+                notice = "The runtime helper exited. Check your connection and try again."
+            } else if command == "check" {
+                remote = result
+                notice = family == .mlx ? "These are public package versions. They may be older than individual bundled components." : "The installer verifies the downloaded file against the publisher’s SHA-256 digest."
+            } else {
+                versions = family.versions
+                notice = "Installation finished. Select this version in Model Settings to try it."
             }
-        } catch { action = nil; notice = error.localizedDescription }
+        }
+    }
+}
+
+/// Puts a downloaded model on the list. The weights stay where they are.
+struct AddModel: View {
+    @ObservedObject var lib: Library
+    @Environment(\.dismiss) private var dismiss
+    @Stored private var found: [Candidate] = []
+    @Stored private var busy = true
+    @Stored private var problem: String?
+
+    struct Candidate: Identifiable {
+        let entry: [String:Any]
+        var id: String { entry["id"] as? String ?? "" }
+        func text(_ key: String) -> String { entry[key] as? String ?? "" }
+    }
+    private var mine: [Model] { lib.models.filter { $0.added == true } }
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:16) {
+            VStack(alignment:.leading,spacing:5) {
+                Text("Add a model").font(.title2.weight(.semibold))
+                Text("Choose an MLX model folder or a GGUF file you’ve already downloaded. It stays where it is.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            }
+            ScrollView {
+                VStack(alignment:.leading,spacing:14) {
+                    Text("Found in your MLX library").font(.headline)
+                    if found.isEmpty {
+                        Text(busy ? "Looking…" : "Everything in Documents/Agents/MLX is already on your list.").foregroundStyle(.secondary)
+                    }
+                    ForEach(found) { item in
+                        row(item.text("name"),[item.text("variant"),item.text("engine"),item.text("size")]) {
+                            Button("Add") { add(item) }
+                        }
+                    }
+                    if !mine.isEmpty {
+                        Divider()
+                        Text("Added by you").font(.headline)
+                        ForEach(mine) { item in
+                            row(item.title,[item.variant,item.engine,item.size]) {
+                                Button("Remove") { lib.forget(item) }.disabled(item.id == lib.loaded?.id)
+                                    .help(item.id == lib.loaded?.id ? "Unload it first" : "Take it off the list. The files stay on disk.")
+                            }
+                        }
+                    }
+                }.frame(maxWidth:.infinity,alignment:.leading)
+            }
+            if let problem {
+                Label(problem,systemImage:"exclamationmark.triangle").foregroundStyle(Ink.warning).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+            }
+            HStack {
+                Button("Choose…",action:choose).disabled(busy)
+                if busy { ProgressView().controlSize(.small) }
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(24).frame(width:520,height:430)
+        .onAppear { helper(["scan"]) { found = $0 } }
+    }
+    private func row(_ name: String,_ details: [String],@ViewBuilder _ button: () -> some View) -> some View {
+        HStack {
+            VStack(alignment:.leading,spacing:2) {
+                Text(name).fontWeight(.medium)
+                Text(details.filter { !$0.isEmpty }.joined(separator:" · ")).font(.callout).foregroundStyle(.secondary)
+            }
+            Spacer()
+            button()
+        }
+    }
+    private func add(_ item: Candidate) {
+        lib.add(item.entry)
+        found.removeAll { $0.id == item.id }
+    }
+    private func choose() {
+        let panel = NSOpenPanel()
+        panel.message = "Choose an MLX model folder or a .gguf file."
+        panel.prompt = "Add"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = true
+        panel.directoryURL = Locations.library
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        helper(["inspect",url.path]) { if let item = $0.first { add(item) } }
+    }
+    private func helper(_ arguments: [String],done: @escaping ([Candidate]) -> Void) {
+        busy = true
+        problem = nil
+        runHelper("catalog.py",arguments) { data,_ in
+            busy = false
+            let reply = data.flatMap { (try? JSONSerialization.jsonObject(with:$0)) as? [String:Any] }
+            if let list = reply?["models"] as? [[String:Any]] { done(list.map(Candidate.init)) }
+            else { problem = reply?["error"] as? String ?? "The model checker didn’t start. Check Documents access in System Settings." }
+        }
     }
 }

@@ -4,23 +4,36 @@ Open **Local Models** from Spotlight, your Applications folder, or the shortcut 
 
 ## Everyday use
 
-1. Pick a model on the left. Qwen3.8 has separate 6-bit and 8-bit entries.
-2. Use the sliders button beside **Load** to review settings. Saving changes while a model is loaded unloads it first.
-3. Type a message and press Return. The first message loads the model automatically. **Load** also lets you start it before writing. Shift–Return inserts a line break.
-4. **Chats** shows saved conversations. Search matches questions and answers. Reopening a chat selects its original model and uses that model’s current settings. **New Chat** starts fresh.
-5. **Unload** frees the model’s memory. During a reply, Stop ends the reply and unloads the model. Incomplete replies are marked, saved and skipped on the next request. You can retry the last interrupted prompt.
-6. Switching models unloads the previous one. Quitting or closing the window also ends the worker. This app runs one model at a time. It will leave a server started in another terminal alone and tell you if one of the known ports is occupied.
+1. Pick a model from its name at the top of the window. Choosing another model starts a new chat, and an existing chat keeps the model it began with.
+2. Type a message and press Return. The first message loads the model. Shift–Return inserts a line break.
+3. **Think** turns the model’s reasoning on or off. Flint and Muse always think, so they have no switch. Click **Thinking…** or **Thought for 12 s** in a reply to read the reasoning.
+4. **Stop** ends the reply and keeps the model loaded. What it wrote stays in the conversation, so you can refer to it in the next message. The arrow under the last reply answers again.
+5. You can read other chats or write a draft while a reply is running. One reply runs at a time.
+6. The status at the top right shows the memory in use. **Unload** frees it. Sending a message in a chat that uses another model swaps them. Quitting or closing the window also ends the model.
+7. Each reply shows its speed, length and time. The message box shows how much of the context the conversation fills.
+
+This app runs one model at a time. It leaves a server you started elsewhere alone, and tells you if one of its ports is taken.
 
 | Shortcut | Action |
 | --- | --- |
 | ⌘N | New chat |
-| ⌘1 / ⌘2 | Models / Chats |
+| ⇧⌘M | Choose a model |
+| ⌘1 to ⌘9 | Pick one of the first nine models |
+| ⌘. or Esc | Stop the reply |
+| ⌘, | Model settings |
 | ⇧⌘U | Unload |
-| ⌘Q | Quit |
+
+Rename a chat or move it to Trash from the File menu, the ••• menu or by right-clicking it.
+
+## Adding models
+
+**Add a model** lists anything new in `~/Documents/Agents/MLX`, or lets you choose an MLX folder or a `.gguf` file anywhere on the Mac. The files stay where they are. MLX folders run in MLX LM or MLX VLM, GGUF files in the installed llama.cpp. The app refuses incomplete downloads, models that need to run their own code, draft helpers and models without a chat template.
+
+Added models are saved in `~/Library/Application Support/Local Models/models.json`. **Remove** takes one off the list and leaves its files and chats alone. The built-in entries are in `models.json` in the source folder.
 
 ## Pi and other clients
 
-With **Flint** or **Inkling 2 Mini** selected, choose **Open Pi…** and select a project you trust. Terminal opens in that folder. Pi can read, edit and run commands there. It uses its own instructions, sampling and history. Finish the Pi session with `/quit` or Ctrl+D at an empty prompt before switching models, unloading or quitting Local Models. Closing Terminal alone leaves the app’s model loaded.
+With **Flint** or **Inkling 2 Mini** selected, choose **Open Pi in a Project…** from the ••• menu and select a project you trust. Terminal opens in that folder. Pi can read, edit and run commands there. It uses its own instructions, sampling and history. Finish the Pi session with `/quit` or Ctrl+D at an empty prompt before switching models, unloading or quitting Local Models. Closing Terminal alone leaves the app’s model loaded.
 
 The built-in conversation view accepts text. When Qwen4 is ready, the ••• menu opens its llama.cpp browser interface for features like image input. The same menu can copy the local API address for server-backed models. The MLX entries run directly in the worker.
 
@@ -34,7 +47,7 @@ The built-in conversation view accepts text. When Qwen4 is ready, the ••• 
 
 ## Settings and updates
 
-The settings button saves choices separately for each model. More context allows longer conversations and can use more memory. Maximum reply length reserves part of that context. For MLX chat the context setting caps the prompt plus reply. On a server it configures the engine at launch. Use **Reset Defaults** and **Save Settings** to return to the original runtime and generation options.
+The sliders button in the message box saves choices separately for each model. Most changes apply to your next message. Changes to the context on a server model, the runtime or the engine options need a reload, and the button then reads **Save and Unload**. More context allows longer conversations and can use more memory. Maximum reply length reserves part of that context. For MLX chat the context setting caps the prompt plus reply. On a server it configures the engine at launch. Use **Reset Defaults** and **Save** to return to the original runtime and generation options.
 
 **Runtimes** → choose a family → **Check for Updates** queries GitHub or PyPI. **Install Alongside** stages an additional release. The app checks the GitHub asset digest or resolves Python wheels in an isolated environment. It runs a binary or import check before listing the version. These checks cannot establish that every future build will support every model. Select the new version in the model’s settings, load it and try a prompt. Switch back to **Original** there at any time. An unused additional version can be moved to Trash in Runtimes.
 
@@ -49,4 +62,16 @@ The settings button saves choices separately for each model. More context allows
 - `Local Models/runtime` contains standalone copies of Python and the MLX libraries. `Local Models/versions` holds optional installs. Keep the original runtime installed. `migration.json` records the original paths, device and file identifiers, sizes and modification times.
 - Conversations are ordinary local JSON files in `~/Library/Application Support/Local Models/Chats`, restricted to your user account. This is not an encrypted vault. Deleting a chat moves its file to Trash. The app stores model settings, including system instructions, in macOS preferences. The new library does not import old app conversations.
 - The source is in `~/Documents/Idea`. Run `./build.sh` in that folder to create a signed local build under `build`. It does not install the build. macOS may ask for Documents access again after rebuilding. The one-time migration has already run.
-- Run `python3 checks/test_worker.py` for local checks. With the app unloaded, `python3 checks/test_models.py` exercises every original model, Pi help where configured, two prompts and shutdown. `CUSTOM=1 python3 checks/test_models.py flint qwen4` exercises selected alternate settings.
+- `./checks/dev.sh` builds and starts **Local Models Dev**, a separate copy with its own settings and chats, for trying changes safely.
+- `python3 checks/test_worker.py` and `./checks/test_core.sh` take a few seconds and load no model. With the app unloaded, `python3 checks/test_replies.py`, `python3 checks/test_models.py` and `python3 checks/test_stop.py` exercise the real models one at a time.
+
+## Changing the code
+
+| File | Contents |
+| --- | --- |
+| `App.swift`, `Sidebar.swift`, `Conversation.swift`, `Settings.swift` | The window, chat list and model picker, thread and message box, sheets |
+| `Markdown.swift` | Reply formatting and the colours |
+| `Library.swift`, `Models.swift`, `Worker.swift` | App state, saved data, the link to Python |
+| `worker.py`, `catalog.py`, `manage.py` | Running a model, inspecting models, installing runtimes |
+
+Saved settings and chats are read field by field, so a new field needs a default and older files keep working. `LOADED` in `worker.py` lists the settings fixed at load. Keep it in step with `Options.loadKey` in `Models.swift`.

@@ -6,7 +6,37 @@ The move to `~/Documents/Agents/MLX` preserved all 87 files and 115,082,753,672 
 
 The original Flint, Inkling and Qwen directories remain in place. Both old apps and `~/.lmstudio/extensions/backends` were moved to Trash. Existing conversations and Bionic projects remained in their original locations.
 
-## Local inference
+## Version 2.0, 30 December 2026
+
+Checked from the source folder and in Local Models Dev, the separate test copy.
+
+| Model | Ready | Stop | Next answer | Speed | Memory |
+| --- | --- | --- | --- | --- | --- |
+| Flint | 11.0 s | 0.00 s | 0.32 s | 200 tok/s | 21.7 GiB |
+| Inkling 2 Mini | 3.3 s | 0.00 s | 0.99 s | 32 tok/s | 21.3 GiB |
+| Qwen4 | 4.3 s | 0.00 s | 0.32 s | 52 tok/s | 24.7 GiB |
+| Muse Glimmer | 5.3 s | 0.21 s | 9.20 s, always thinks first | 14 tok/s | 27.4 GiB |
+| Gemma 4 | 5.1 s | 0.11 s | 0.66 s | 15 tok/s | 24.1 GiB |
+| Qwen3.8 6-bit | 3.8 s | 0.09 s | 0.55 s | 19 tok/s | 21.0 GiB |
+| Qwen3.8 8-bit | 5.1 s | 0.12 s | 0.64 s | 15 tok/s | 27.2 GiB |
+| Bonsai | 1.9 s | 0.03 s | 0.28 s | 72 tok/s | 4.6 GiB |
+| Ternary Bonsai | 2.5 s | 0.04 s | 0.32 s | 48 tok/s | 7.7 GiB |
+
+One run each on short prompts, so read the speeds as a guide. Inkling took 6.66 s for its next answer in the first run and 0.99 s in a repeat, the same as without a stop before it.
+
+- `checks/test_replies.py`: every model stopped mid-reply, stayed loaded, remembered the stopped exchange, and returned thinking, speed and memory.
+- `checks/test_models.py`: every model answered 12, then 13. Pi’s help ran for Flint and Inkling. Flint, Qwen4, Muse and Bonsai also passed with `CUSTOM=1`.
+- `checks/test_stop.py`: an outside listener on port 9931 was left alone, and closing the app mid-reply freed the port in 0.24 s.
+- `checks/test_worker.py` and `checks/test_core.sh` passed. They cover settings and chats from version 1.0, context after Stop, Markdown and model names.
+- In the app: formatted replies, following and scrolling during a reply, Stop then a follow-up, reading another chat during a reply, swapping models, rename, Trash, a GGUF added to the list and then removed, light and dark, the smallest window, a hidden sidebar, a refused load and quitting mid-reply.
+
+Not checked: choosing a model through the file panel (the inspector behind it and the saved entry were checked directly), a Pi session beyond its help, installing a runtime from the new window, VoiceOver, and replies near the context limit.
+
+## Version 1.0
+
+The notes below describe the first version and its migration.
+
+### Local inference
 
 After removal, the installed worker produced 12 for 7 + 5, then 13 for a request to add one to its previous answer, for each entry below. The worker stopped after each pair. The test used the original runtime settings. The final packaging change disabled Python bytecode writes. A follow-up Bonsai test with those writes disabled also returned 12 and 13, and Flint reached Ready in the signed app and unloaded.
 
@@ -25,9 +55,9 @@ After removal, the installed worker produced 12 for 7 + 5, then 13 for a request
 - `INSTALLED=1 python3 checks/test_models.py` runs two-turn probes on the installed resources. Inspect answers in its output. The script fails on startup errors, an empty reply, a failed Pi help command or a port left open.
 - `CUSTOM=1 python3 checks/test_models.py flint inkling qwen4 muse gemma qwen6 bonsai` repeats the alternate setup. The custom calls also requested a seed of 22, 512 output tokens, temperature 0.1, top K 20 and top P 0.9. A valid response does not establish that every engine honors every parameter.
 - `python3 checks/test_stop.py` verified an outside listener was left intact and an interrupted Qwen4 response released port 9931.
-- `python3 checks/test_worker.py` passed the four local checks covering model inventory, settings, version paths and Muse streaming delimiters.
+- `python3 checks/test_worker.py` passed the four local checks of that version covering model inventory, settings, version paths and Muse streaming delimiters.
 
-## App and runtime management
+### App and runtime management
 
 - Native chat returned 27 for 15 + 12. After restart the saved thread produced 30 for a request to add three. Switching models unloaded Bonsai. The test conversation was moved to Trash.
 - Confirmed both Pi clients launched their help using their offline configurations. Verified the Flint project picker in the app. No coding session or project edits were requested from Pi.
